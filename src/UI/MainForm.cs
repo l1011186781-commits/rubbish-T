@@ -405,7 +405,7 @@ namespace OmniUninstaller
             _btnSettings.CornerRadius = 7;
             _btnSettings.Font = DesignTokens.CreateSecondaryFont(false);
             _btnSettings.Click += OnOpenSettings;
-            _toolTip.SetToolTip(_btnSettings, "扫描设置、垃圾阈值与自定义目录");
+            _toolTip.SetToolTip(_btnSettings, "扫描设置与项目开源地址");
             _titlebar.Controls.Add(_btnSettings);
 
             _btnTheme = new MacButton();

@@ -1,17 +1,18 @@
 using System;
-using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
-using System.IO;
 using System.Windows.Forms;
 
 namespace OmniUninstaller
 {
     public class CustomFoldersForm : Form
     {
+        private const string RepoUrl = "https://github.com/l1011186781-commits/rubbish-T";
+
         private readonly ScanConfig _config;
         private MacCaptionButtons _captionBtns;
         private MacCardPanel _cardOptions;
-        private MacCardPanel _cardFolders;
+        private MacCardPanel _cardAbout;
 
         private IosToggleSwitch _swHidden;
         private IosToggleSwitch _swStoreSystem;
@@ -21,9 +22,8 @@ namespace OmniUninstaller
         private IosToggleSwitch _swJunkFolders;
         private IosToggleSwitch _swJunkInstallers;
 
-        private ListBox _lstFolders;
-        private MacButton _btnAdd;
-        private MacButton _btnRemove;
+        private LinkLabel _lnkRepo;
+        private MacButton _btnOpenRepo;
         private MacButton _btnOk;
         private MacButton _btnCancel;
 
@@ -64,17 +64,17 @@ namespace OmniUninstaller
             {
                 float iconSz = 15f * scale;
                 VectorIcons.Draw(e.Graphics, MacIconKind.Settings, new RectangleF(16 * scale, 13 * scale, iconSz, iconSz), pal.Accent, 1.55f * scale);
-                DesignTokens.DrawText(e.Graphics, "扫描引擎与自定义目录设置", tf, pal.TextPrimary, new RectangleF(38 * scale, 6 * scale, 300 * scale, 28 * scale), sf);
+                DesignTokens.DrawText(e.Graphics, "扫描与清理设置", tf, pal.TextPrimary, new RectangleF(38 * scale, 6 * scale, 300 * scale, 28 * scale), sf);
             }
         }
 
         private void InitializeComponent()
         {
             ThemePalette pal = DesignTokens.Current;
-            Text = "rubbish T — 扫描与垃圾清理设置";
+            Text = "rubbish T — 扫描与清理设置";
             AutoScaleMode = AutoScaleMode.Dpi;
             FormBorderStyle = FormBorderStyle.None;
-            ClientSize = new Size(576, 588);
+            ClientSize = new Size(576, 476);
             StartPosition = FormStartPosition.CenterParent;
             ShowInTaskbar = false;
             Font = DesignTokens.CreateBodyFont(false);
@@ -100,7 +100,7 @@ namespace OmniUninstaller
             Controls.Add(_cardOptions);
 
             Label lblTitle = new Label();
-            lblTitle.Text = "软件与垃圾扫描开关（紧凑 iOS 开关控制）";
+            lblTitle.Text = "软件与垃圾扫描开关";
             lblTitle.Font = DesignTokens.CreateSectionFont();
             lblTitle.ForeColor = pal.TextPrimary;
             lblTitle.BackColor = pal.CardBg;
@@ -116,61 +116,51 @@ namespace OmniUninstaller
             _swJunkFolders = CreateToggle("垃圾扫描：检测疑似已卸载残留目录与长期闲置空文件夹", 206);
             _swJunkInstallers = CreateToggle("垃圾扫描：检测下载/桌面中的大体积旧安装包 (> 50 MB)", 238);
 
-            _cardFolders = new MacCardPanel();
-            _cardFolders.CornerRadius = 10;
-            _cardFolders.Location = new Point(14, 328);
-            _cardFolders.Size = new Size(548, 200);
-            Controls.Add(_cardFolders);
+            _cardAbout = new MacCardPanel();
+            _cardAbout.CornerRadius = 10;
+            _cardAbout.Location = new Point(14, 328);
+            _cardAbout.Size = new Size(548, 86);
+            Controls.Add(_cardAbout);
 
-            Label lblFolders = new Label();
-            lblFolders.Text = "自定义绿色软件扫描目录（默认已涵盖 Program Files、LocalAppData\\Programs 及各盘常用目录）";
-            lblFolders.Font = DesignTokens.CreateCaptionFont(false);
-            lblFolders.ForeColor = pal.TextSecondary;
-            lblFolders.BackColor = pal.CardBg;
-            lblFolders.Location = new Point(16, 12);
-            lblFolders.Size = new Size(516, 40);
-            _cardFolders.Controls.Add(lblFolders);
+            Label lblAbout = new Label();
+            lblAbout.Text = "项目开源地址 (GitHub)";
+            lblAbout.Font = DesignTokens.CreateSectionFont();
+            lblAbout.ForeColor = pal.TextPrimary;
+            lblAbout.BackColor = pal.CardBg;
+            lblAbout.Location = new Point(16, 12);
+            lblAbout.Size = new Size(260, 22);
+            _cardAbout.Controls.Add(lblAbout);
 
-            _lstFolders = new ListBox();
-            _lstFolders.Location = new Point(16, 56);
-            _lstFolders.Size = new Size(402, 128);
-            _lstFolders.HorizontalScrollbar = true;
-            _lstFolders.BorderStyle = BorderStyle.FixedSingle;
-            _lstFolders.BackColor = pal.SubtleCardBg;
-            _lstFolders.ForeColor = pal.TextPrimary;
-            _lstFolders.Font = DesignTokens.CreateSecondaryFont(false);
-            _cardFolders.Controls.Add(_lstFolders);
+            _lnkRepo = new LinkLabel();
+            _lnkRepo.Text = RepoUrl;
+            _lnkRepo.Font = DesignTokens.CreateSecondaryFont(false);
+            _lnkRepo.BackColor = pal.CardBg;
+            _lnkRepo.LinkColor = pal.Accent;
+            _lnkRepo.ActiveLinkColor = pal.AccentHover;
+            _lnkRepo.VisitedLinkColor = pal.Accent;
+            _lnkRepo.LinkBehavior = LinkBehavior.HoverUnderline;
+            _lnkRepo.Location = new Point(16, 44);
+            _lnkRepo.Size = new Size(396, 22);
+            _lnkRepo.LinkClicked += delegate { OpenRepoUrl(); };
+            _cardAbout.Controls.Add(_lnkRepo);
 
-            _btnAdd = new MacButton();
-            _btnAdd.Text = "添加目录";
-            _btnAdd.Variant = MacButtonVariant.Secondary;
-            _btnAdd.IconKind = MacIconKind.Folder;
-            _btnAdd.CornerRadius = 7;
-            _btnAdd.CustomSurfaceColor = pal.CardBg;
-            _btnAdd.Font = DesignTokens.CreateSecondaryFont(false);
-            _btnAdd.Location = new Point(428, 56);
-            _btnAdd.Size = new Size(106, 32);
-            _btnAdd.Click += OnAddFolder;
-            _cardFolders.Controls.Add(_btnAdd);
-
-            _btnRemove = new MacButton();
-            _btnRemove.Text = "移除选中";
-            _btnRemove.Variant = MacButtonVariant.Destructive;
-            _btnRemove.IconKind = MacIconKind.Trash;
-            _btnRemove.CornerRadius = 7;
-            _btnRemove.CustomSurfaceColor = pal.CardBg;
-            _btnRemove.Font = DesignTokens.CreateSecondaryFont(false);
-            _btnRemove.Location = new Point(428, 94);
-            _btnRemove.Size = new Size(106, 32);
-            _btnRemove.Click += OnRemoveFolder;
-            _cardFolders.Controls.Add(_btnRemove);
+            _btnOpenRepo = new MacButton();
+            _btnOpenRepo.Text = "打开仓库";
+            _btnOpenRepo.Variant = MacButtonVariant.Secondary;
+            _btnOpenRepo.CornerRadius = 7;
+            _btnOpenRepo.CustomSurfaceColor = pal.CardBg;
+            _btnOpenRepo.Font = DesignTokens.CreateSecondaryFont(false);
+            _btnOpenRepo.Location = new Point(428, 39);
+            _btnOpenRepo.Size = new Size(106, 30);
+            _btnOpenRepo.Click += delegate { OpenRepoUrl(); };
+            _cardAbout.Controls.Add(_btnOpenRepo);
 
             _btnOk = new MacButton();
             _btnOk.Text = "保存并应用";
             _btnOk.Variant = MacButtonVariant.Primary;
             _btnOk.CornerRadius = 8;
             _btnOk.Font = DesignTokens.CreateBodyFont(true);
-            _btnOk.Location = new Point(340, 540);
+            _btnOk.Location = new Point(340, 428);
             _btnOk.Size = new Size(124, 34);
             _btnOk.Click += OnSave;
             Controls.Add(_btnOk);
@@ -180,7 +170,7 @@ namespace OmniUninstaller
             _btnCancel.Variant = MacButtonVariant.Secondary;
             _btnCancel.CornerRadius = 8;
             _btnCancel.Font = DesignTokens.CreateBodyFont(false);
-            _btnCancel.Location = new Point(470, 540);
+            _btnCancel.Location = new Point(470, 428);
             _btnCancel.Size = new Size(92, 34);
             _btnCancel.Click += delegate
             {
@@ -220,40 +210,17 @@ namespace OmniUninstaller
             _swSizes.SetInitialChecked(_config.ComputeMissingSizes);
             _swJunkFolders.SetInitialChecked(_config.JunkScanEmptyAndOrphanFolders);
             _swJunkInstallers.SetInitialChecked(_config.JunkIncludeDownloadsInstallers);
-
-            _lstFolders.Items.Clear();
-            if (_config.CustomFolders != null)
-            {
-                foreach (string f in _config.CustomFolders)
-                    _lstFolders.Items.Add(f);
-            }
         }
 
-        private void OnAddFolder(object sender, EventArgs e)
+        private static void OpenRepoUrl()
         {
-            using (FolderBrowserDialog dlg = new FolderBrowserDialog())
+            try
             {
-                dlg.Description = "选择存放绿色/便携软件或自定义安装程序的父目录";
-                if (dlg.ShowDialog(this) == DialogResult.OK)
-                {
-                    string norm = PathHelper.NormalizePath(dlg.SelectedPath);
-                    if (!string.IsNullOrEmpty(norm) && Directory.Exists(norm))
-                    {
-                        foreach (object item in _lstFolders.Items)
-                        {
-                            if (string.Equals(item.ToString(), norm, StringComparison.OrdinalIgnoreCase))
-                                return;
-                        }
-                        _lstFolders.Items.Add(norm);
-                    }
-                }
+                Process.Start(new ProcessStartInfo(RepoUrl) { UseShellExecute = true });
             }
-        }
-
-        private void OnRemoveFolder(object sender, EventArgs e)
-        {
-            if (_lstFolders.SelectedIndex >= 0)
-                _lstFolders.Items.RemoveAt(_lstFolders.SelectedIndex);
+            catch
+            {
+            }
         }
 
         private void OnSave(object sender, EventArgs e)
@@ -265,9 +232,6 @@ namespace OmniUninstaller
             _config.ComputeMissingSizes = _swSizes.Checked;
             _config.JunkScanEmptyAndOrphanFolders = _swJunkFolders.Checked;
             _config.JunkIncludeDownloadsInstallers = _swJunkInstallers.Checked;
-            _config.CustomFolders = new List<string>();
-            foreach (object item in _lstFolders.Items)
-                _config.CustomFolders.Add(item.ToString());
             _config.Save();
             DialogResult = DialogResult.OK;
             Close();
