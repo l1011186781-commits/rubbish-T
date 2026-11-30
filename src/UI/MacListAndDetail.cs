@@ -101,6 +101,9 @@ namespace OmniUninstaller
         private bool _scrollbarHovered;
         private DateTime _lastScrollTime = DateTime.MinValue;
         private readonly Timer _scrollFadeTimer;
+        private readonly ToolTip _hoverTip;
+        private int _lastTipRow = -1;
+        private int _lastTipCol = -1;
 
         public event EventHandler SelectedIndexChanged;
 
@@ -142,12 +145,24 @@ namespace OmniUninstaller
             _scrollFadeTimer = new Timer();
             _scrollFadeTimer.Interval = 30;
             _scrollFadeTimer.Tick += OnScrollFadeTick;
+
+            _hoverTip = new ToolTip();
+            _hoverTip.InitialDelay = 400;
+            _hoverTip.ReshowDelay = 120;
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing && _scrollFadeTimer != null)
-                _scrollFadeTimer.Dispose();
+            if (disposing)
+            {
+                if (_scrollFadeTimer != null) _scrollFadeTimer.Dispose();
+                if (_hoverTip != null) _hoverTip.Dispose();
+                foreach (Bitmap b in _icons.Values)
+                {
+                    try { b.Dispose(); } catch { }
+                }
+                _icons.Clear();
+            }
             base.Dispose(disposing);
         }
 
@@ -445,11 +460,31 @@ namespace OmniUninstaller
                     InvalidateRow(oldH, scale, card, headerH, rowH);
                     InvalidateRow(_hoverIndex, scale, card, headerH, rowH);
                 }
+                int colHit = HitTestColumnHeader(e.X, scale, card);
+                if (idx != _lastTipRow || colHit != _lastTipCol)
+                {
+                    _lastTipRow = idx;
+                    _lastTipCol = colHit;
+                    if (idx >= 0 && idx < _items.Count && (colHit == 0 || colHit == 2 || colHit == 6))
+                    {
+                        string cellTip = GetCellText(_items[idx], colHit);
+                        if (!string.IsNullOrEmpty(cellTip) && cellTip.Length > 20)
+                            _hoverTip.SetToolTip(this, cellTip);
+                        else
+                            _hoverTip.SetToolTip(this, "");
+                    }
+                    else
+                    {
+                        _hoverTip.SetToolTip(this, "");
+                    }
+                }
             }
             else if (_hoverIndex != -1)
             {
                 int oldH = _hoverIndex;
                 _hoverIndex = -1;
+                _lastTipRow = -1;
+                _hoverTip.SetToolTip(this, "");
                 InvalidateRow(oldH, scale, card, headerH, rowH);
             }
         }
@@ -458,6 +493,8 @@ namespace OmniUninstaller
         {
             base.OnMouseLeave(e);
             _scrollbarHovered = false;
+            _lastTipRow = -1;
+            _hoverTip.SetToolTip(this, "");
             if (_hoverIndex != -1)
             {
                 float scale = DesignTokens.GetDpiScale(this);

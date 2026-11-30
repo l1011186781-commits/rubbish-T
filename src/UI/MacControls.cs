@@ -313,8 +313,12 @@ namespace OmniUninstaller
             if (drawShadow)
             {
                 RectangleF sr = new RectangleF(rect.X, rect.Y + 1.2f * scale, rect.Width, rect.Height);
+                int shadowAlpha = (_variant == MacButtonVariant.Primary && pal.IsDark) ? 38 : (_variant == MacButtonVariant.Primary ? 24 : 10);
+                Color shadowColor = (_variant == MacButtonVariant.Primary && pal.IsDark)
+                    ? Color.FromArgb(Enabled ? shadowAlpha : 12, pal.Accent)
+                    : Color.FromArgb(shadowAlpha, 0, 0, 0);
                 using (GraphicsPath sp = DesignTokens.CreateRoundedRect(sr, radius))
-                using (SolidBrush sb = new SolidBrush(Color.FromArgb(_variant == MacButtonVariant.Primary ? 24 : 10, 0, 0, 0)))
+                using (SolidBrush sb = new SolidBrush(shadowColor))
                 {
                     g.FillPath(sb, sp);
                 }
@@ -404,7 +408,7 @@ namespace OmniUninstaller
                     float hintW = hintSz.Width + 6f * scale;
                     RectangleF hintRect = new RectangleF(rect.Right - padX - hintW, rect.Y, hintW, rect.Height);
                     Color hintColor = _variant == MacButtonVariant.Primary
-                        ? Color.FromArgb(190, 255, 255, 255)
+                        ? Color.FromArgb(190, pal.TextOnAccent)
                         : (Enabled ? pal.TextMuted : Color.FromArgb(90, pal.TextMuted));
                     rsf.Alignment = StringAlignment.Far;
                     rsf.LineAlignment = StringAlignment.Center;
@@ -867,6 +871,7 @@ namespace OmniUninstaller
             if (_innerTextBox.Visible != showInput)
                 _innerTextBox.Visible = showInput;
             _btnClear.Visible = hasText;
+            LayoutChildren();
             ApplyTheme();
         }
 
@@ -971,29 +976,24 @@ namespace OmniUninstaller
     {
         public class SidebarEntry
         {
-            public string Section;
             public string Key;
             public string Title;
             public MacIconKind Icon;
             public int Count;
             public string BadgeText;
             public bool IsDangerBadge;
-            public bool IsAccentBadge;
-        }
-
-        private class SectionHeaderItem
-        {
-            public string Title;
-            public RectangleF Rect;
-            public bool DrawDivider;
-            public float DividerY;
         }
 
         private readonly List<SidebarEntry> _entries = new List<SidebarEntry>();
-        private string _selectedKey = "All";
+        private string _selectedKey = "JunkScan";
         private int _hoverIndex = -1;
         private bool _adminHover;
         private bool _isAdmin;
+
+        private string _diskLabel = "本地磁盘 (C:)";
+        private double _diskUsedGB = 0;
+        private double _diskTotalGB = 0;
+        private float _diskUsedRatio = 0f;
 
         public event EventHandler<string> CategorySelected;
         public event EventHandler AdminClicked;
@@ -1017,6 +1017,31 @@ namespace OmniUninstaller
                      ControlStyles.OptimizedDoubleBuffer |
                      ControlStyles.ResizeRedraw, true);
             UpdateStyles();
+            RefreshDiskUsage();
+        }
+
+        public void RefreshDiskUsage()
+        {
+            try
+            {
+                string sysRoot = System.IO.Path.GetPathRoot(Environment.SystemDirectory);
+                if (string.IsNullOrEmpty(sysRoot))
+                    sysRoot = "C:\\";
+                System.IO.DriveInfo di = new System.IO.DriveInfo(sysRoot);
+                if (di.IsReady && di.TotalSize > 0)
+                {
+                    long used = Math.Max(0L, di.TotalSize - di.AvailableFreeSpace);
+                    _diskTotalGB = di.TotalSize / (1024.0 * 1024.0 * 1024.0);
+                    _diskUsedGB = used / (1024.0 * 1024.0 * 1024.0);
+                    _diskUsedRatio = Math.Max(0f, Math.Min(1f, (float)(used / (double)di.TotalSize)));
+                    string letter = sysRoot.TrimEnd('\\');
+                    _diskLabel = string.Format("本地磁盘 ({0})", letter);
+                }
+            }
+            catch
+            {
+            }
+            Invalidate();
         }
 
         public void SetEntries(List<SidebarEntry> entries)
@@ -1027,59 +1052,41 @@ namespace OmniUninstaller
             Invalidate();
         }
 
-        private void ComputeLayout(float scale, out List<SectionHeaderItem> headers, out List<RectangleF> entryRects, out float bottomY)
+        private List<RectangleF> ComputeNavRects(float scale)
         {
-            headers = new List<SectionHeaderItem>();
-            entryRects = new List<RectangleF>(_entries.Count);
-
-            float padX = 10f * scale;
-            float y = 10f * scale;
-            float rowH = 29f * scale;
-            float rowGap = 2f * scale;
+            List<RectangleF> rects = new List<RectangleF>(_entries.Count);
+            float padX = 14f * scale;
+            float y = 78f * scale;
+            float rowH = 40f * scale;
+            float rowGap = 6f * scale;
             float width = Math.Max(40f, ClientSize.Width - padX * 2f - 1f);
-            string prevSec = null;
-
             for (int i = 0; i < _entries.Count; i++)
             {
-                string sec = string.IsNullOrEmpty(_entries[i].Section) ? "软件来源" : _entries[i].Section;
-                if (i == 0 || !string.Equals(sec, prevSec, StringComparison.Ordinal))
-                {
-                    SectionHeaderItem sh = new SectionHeaderItem();
-                    sh.Title = sec;
-                    if (i > 0)
-                    {
-                        y += 5f * scale;
-                        sh.DrawDivider = true;
-                        sh.DividerY = y;
-                        y += 7f * scale;
-                    }
-                    sh.Rect = new RectangleF(14f * scale, y, Math.Max(30f, ClientSize.Width - 24f * scale), 18f * scale);
-                    headers.Add(sh);
-                    y += 22f * scale;
-                    prevSec = sec;
-                }
-
-                entryRects.Add(new RectangleF(padX, y, width, rowH));
+                rects.Add(new RectangleF(padX, y, width, rowH));
                 y += rowH + rowGap;
             }
-            bottomY = y;
+            return rects;
         }
 
         private RectangleF GetAdminRect(float scale)
         {
-            float padX = 10f * scale;
+            float padX = 14f * scale;
             float h = 30f * scale;
-            return new RectangleF(padX, ClientSize.Height - h - 10f * scale, ClientSize.Width - padX * 2 - 1f, h);
+            return new RectangleF(padX, ClientSize.Height - h - 14f * scale, ClientSize.Width - padX * 2f - 1f, h);
+        }
+
+        private RectangleF GetDiskCardRect(float scale)
+        {
+            RectangleF admin = GetAdminRect(scale);
+            float h = 68f * scale;
+            return new RectangleF(admin.X, admin.Y - h - 10f * scale, admin.Width, h);
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
             float scale = DesignTokens.GetDpiScale(this);
-            List<SectionHeaderItem> headers;
-            List<RectangleF> rects;
-            float bottomY;
-            ComputeLayout(scale, out headers, out rects, out bottomY);
+            List<RectangleF> rects = ComputeNavRects(scale);
 
             int nextHover = -1;
             for (int i = 0; i < rects.Count; i++)
@@ -1114,10 +1121,7 @@ namespace OmniUninstaller
             base.OnMouseDown(e);
             if (e.Button != MouseButtons.Left) return;
             float scale = DesignTokens.GetDpiScale(this);
-            List<SectionHeaderItem> headers;
-            List<RectangleF> rects;
-            float bottomY;
-            ComputeLayout(scale, out headers, out rects, out bottomY);
+            List<RectangleF> rects = ComputeNavRects(scale);
 
             for (int i = 0; i < rects.Count; i++)
             {
@@ -1148,119 +1152,166 @@ namespace OmniUninstaller
             float scale = DesignTokens.GetDpiScale(this);
             g.Clear(pal.SidebarBg);
 
-            // Right 1px hairline border
             using (Pen div = new Pen(pal.Hairline, 1f))
             {
                 g.DrawLine(div, ClientSize.Width - 1, 0, ClientSize.Width - 1, ClientSize.Height);
             }
 
-            Font secFont = DesignTokens.FontCaptionBold;
-            Font rowFont = DesignTokens.FontBody;
-            Font rowBold = DesignTokens.FontBodyBold;
-            Font countFont = DesignTokens.FontCaption;
-            Font tipFont = DesignTokens.FontCaption;
+            float padX = 16f * scale;
+            float logoSz = 28f * scale;
+            float logoY = 18f * scale;
+            RectangleF logoRect = new RectangleF(padX, logoY, logoSz, logoSz);
+            VectorIcons.Draw(g, MacIconKind.AppLogo, logoRect, pal.Accent, 1.5f * scale);
 
-            List<SectionHeaderItem> headers;
-            List<RectangleF> rects;
-            float contentBottom;
-            ComputeLayout(scale, out headers, out rects, out contentBottom);
-
+            Font brandFont = DesignTokens.FontTitle;
+            Font subBrandFont = DesignTokens.FontCaption;
             using (StringFormat lsf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
             using (StringFormat rsf = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
             {
-                    foreach (SectionHeaderItem sh in headers)
+                RectangleF brRect = new RectangleF(logoRect.Right + 10f * scale, logoY - 1f * scale, ClientSize.Width - logoRect.Right - 18f * scale, 18f * scale);
+                DesignTokens.DrawText(g, "rubbish T", brandFont, pal.TextPrimary, brRect, lsf);
+                RectangleF subRect = new RectangleF(logoRect.Right + 10f * scale, logoY + 16f * scale, ClientSize.Width - logoRect.Right - 18f * scale, 13f * scale);
+                DesignTokens.DrawText(g, "FLUENT CLEANER", subBrandFont, pal.TextMuted, subRect, lsf);
+
+                using (Pen hdiv = new Pen(pal.Hairline, 1f))
+                {
+                    g.DrawLine(hdiv, 14f * scale, 62f * scale, ClientSize.Width - 14f * scale, 62f * scale);
+                }
+
+                Font rowFont = DesignTokens.FontBody;
+                Font rowBold = DesignTokens.FontBodyBold;
+                Font badgeFont = DesignTokens.FontCaption;
+                List<RectangleF> rects = ComputeNavRects(scale);
+                float iconSz = 16f * scale;
+
+                for (int i = 0; i < _entries.Count; i++)
+                {
+                    SidebarEntry ent = _entries[i];
+                    RectangleF r = rects[i];
+                    bool sel = string.Equals(ent.Key, _selectedKey, StringComparison.Ordinal);
+                    bool hov = i == _hoverIndex;
+
+                    if (sel || hov)
                     {
-                        if (sh.DrawDivider)
+                        g.SmoothingMode = SmoothingMode.AntiAlias;
+                        using (GraphicsPath rp = DesignTokens.CreateRoundedRect(r, 8f * scale))
+                        using (SolidBrush sb = new SolidBrush(sel ? pal.SidebarSelected : pal.SidebarHover))
                         {
-                            using (Pen sdiv = new Pen(pal.Hairline, 1f))
+                            g.FillPath(sb, rp);
+                        }
+                        if (sel)
+                        {
+                            using (GraphicsPath bp = DesignTokens.CreateRoundedRect(r, 8f * scale))
+                            using (Pen sp = new Pen(Color.FromArgb(85, pal.Accent), 1f))
                             {
-                                g.DrawLine(sdiv, 14f * scale, sh.DividerY, ClientSize.Width - 14f * scale, sh.DividerY);
+                                g.DrawPath(sp, bp);
+                            }
+                            RectangleF ind = new RectangleF(r.X + 2f * scale, r.Y + 9f * scale, 3f * scale, r.Height - 18f * scale);
+                            using (GraphicsPath ip = DesignTokens.CreateRoundedRect(ind, 1.5f * scale))
+                            using (SolidBrush ib = new SolidBrush(pal.Accent))
+                            {
+                                g.FillPath(ib, ip);
                             }
                         }
-                        DesignTokens.DrawText(g, sh.Title, secFont, pal.TextMuted, sh.Rect, lsf);
                     }
 
-                    float iconSz = 15f * scale;
-                    for (int i = 0; i < _entries.Count; i++)
+                    Color iconColor = sel
+                        ? pal.Accent
+                        : (ent.IsDangerBadge && ent.Count > 0 ? pal.Danger : pal.TextSecondary);
+                    Color textColor = sel ? pal.TextPrimary : (hov ? pal.TextPrimary : pal.TextSecondary);
+
+                    RectangleF ir = new RectangleF(r.X + 12f * scale, r.Y + (r.Height - iconSz) / 2f, iconSz, iconSz);
+                    VectorIcons.Draw(g, ent.Icon, ir, iconColor, 1.6f * scale);
+
+                    float textRight = r.Right - 10f * scale;
+                    string badgeStr = !string.IsNullOrEmpty(ent.BadgeText)
+                        ? ent.BadgeText
+                        : (ent.Count > 0 ? ent.Count.ToString() : "");
+                    if (!string.IsNullOrEmpty(badgeStr))
                     {
-                        SidebarEntry ent = _entries[i];
-                        RectangleF r = rects[i];
-                        bool sel = string.Equals(ent.Key, _selectedKey, StringComparison.Ordinal);
-                        bool hov = i == _hoverIndex;
-
-                        if (sel || hov)
-                        {
-                            g.SmoothingMode = SmoothingMode.AntiAlias;
-                            using (GraphicsPath rp = DesignTokens.CreateRoundedRect(r, 8f * scale))
-                            using (SolidBrush sb = new SolidBrush(sel ? pal.SidebarSelected : pal.SidebarHover))
-                            {
-                                g.FillPath(sb, rp);
-                            }
-                        }
-
-                        Color iconColor = sel
+                        SizeF bsz = g.MeasureString(badgeStr, badgeFont);
+                        float bw = bsz.Width + 10f * scale;
+                        float bh = 18f * scale;
+                        RectangleF bRect = new RectangleF(r.Right - bw - 8f * scale, r.Y + (r.Height - bh) / 2f, bw, bh);
+                        Color bBg = sel
+                            ? Color.FromArgb(40, pal.Accent)
+                            : (ent.IsDangerBadge ? pal.DangerSoftFill : pal.SubtleCardBg);
+                        Color bFg = sel
                             ? pal.Accent
-                            : (ent.IsDangerBadge && ent.Count > 0 ? pal.Danger : (ent.IsAccentBadge ? pal.Accent : pal.TextSecondary));
-                        Color textColor = pal.TextPrimary;
-
-                        RectangleF ir = new RectangleF(r.X + 10f * scale, r.Y + (r.Height - iconSz) / 2f, iconSz, iconSz);
-                        VectorIcons.Draw(g, ent.Icon, ir, iconColor, 1.55f * scale);
-
-                        string cntStr = !string.IsNullOrEmpty(ent.BadgeText) ? ent.BadgeText : ent.Count.ToString();
-                        SizeF cntSz = g.MeasureString(cntStr, countFont);
-                        RectangleF cntRect = new RectangleF(r.Right - cntSz.Width - 10f * scale, r.Y, cntSz.Width + 2f, r.Height);
-                        Color cntColor = sel
-                            ? pal.Accent
-                            : (ent.IsDangerBadge && ent.Count > 0 ? pal.Danger : pal.TextMuted);
-                        DesignTokens.DrawText(g, cntStr, countFont, cntColor, cntRect, rsf);
-
-                        float tx = ir.Right + 8f * scale;
-                        RectangleF tr = new RectangleF(tx, r.Y, Math.Max(20, cntRect.Left - tx - 4f * scale), r.Height);
-                        lsf.Trimming = StringTrimming.EllipsisCharacter;
-                        DesignTokens.DrawText(g, ent.Title, sel ? rowBold : rowFont, textColor, tr, lsf);
-                    }
-
-                    // Bottom Admin Status Pill
-                    RectangleF adminRect = GetAdminRect(scale);
-                    g.SmoothingMode = SmoothingMode.AntiAlias;
-                    Color adminFill = _adminHover ? pal.BtnSecondaryHover : pal.BtnSecondaryBg;
-                    using (GraphicsPath ap = DesignTokens.CreateRoundedRect(adminRect, 8f * scale))
-                    using (SolidBrush ab = new SolidBrush(adminFill))
-                    using (Pen apen = new Pen(pal.BtnSecondaryBorder, 1f))
-                    {
-                        g.FillPath(ab, ap);
-                        g.DrawPath(apen, ap);
-                    }
-
-                    float dotSz = 7f * scale;
-                    float dotX = adminRect.X + 10f * scale;
-                    float dotY = adminRect.Y + (adminRect.Height - dotSz) / 2f;
-                    using (SolidBrush db = new SolidBrush(_isAdmin ? pal.SuccessDot : pal.WarningAmber))
-                    {
-                        g.FillEllipse(db, dotX, dotY, dotSz, dotSz);
-                    }
-                    string adminText = _isAdmin ? "已获得管理员权限" : "普通权限 · 提权重启";
-                    RectangleF atr = new RectangleF(dotX + dotSz + 8f * scale, adminRect.Y, adminRect.Right - (dotX + dotSz + 14f * scale), adminRect.Height);
-                    DesignTokens.DrawText(g, adminText, tipFont, pal.TextPrimary, atr, lsf);
-
-                    // Subtle safety reminder box above admin badge
-                    float tipH = 50f * scale;
-                    RectangleF tipRect = new RectangleF(adminRect.X, adminRect.Y - tipH - 8f * scale, adminRect.Width, tipH);
-                    if (tipRect.Top > contentBottom + 8f * scale)
-                    {
-                        using (GraphicsPath tp = DesignTokens.CreateRoundedRect(tipRect, 8f * scale))
-                        using (SolidBrush tb = new SolidBrush(pal.SubtleCardBg))
-                        using (Pen tpen = new Pen(pal.Hairline, 1f))
+                            : (ent.IsDangerBadge ? pal.Danger : pal.TextSecondary);
+                        using (GraphicsPath bp2 = DesignTokens.CreateRoundedRect(bRect, bh / 2f))
+                        using (SolidBrush bb = new SolidBrush(bBg))
                         {
-                            g.FillPath(tb, tp);
-                            g.DrawPath(tpen, tp);
+                            g.FillPath(bb, bp2);
                         }
-                        using (StringFormat wrapSf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center })
+                        using (StringFormat csf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
                         {
-                            RectangleF ttr = new RectangleF(tipRect.X + 10f * scale, tipRect.Y + 4f * scale, tipRect.Width - 20f * scale, tipRect.Height - 8f * scale);
-                            DesignTokens.DrawText(g, "安全提示：清理未知文件夹或系统组件前，请先核对右侧说明。", tipFont, pal.TextSecondary, ttr, wrapSf);
+                            DesignTokens.DrawText(g, badgeStr, badgeFont, bFg, bRect, csf);
                         }
+                        textRight = bRect.Left - 6f * scale;
                     }
+
+                    float tx = ir.Right + 10f * scale;
+                    RectangleF tr = new RectangleF(tx, r.Y, Math.Max(20, textRight - tx), r.Height);
+                    lsf.Trimming = StringTrimming.EllipsisCharacter;
+                    DesignTokens.DrawText(g, ent.Title, sel ? rowBold : rowFont, textColor, tr, lsf);
+                }
+
+                RectangleF diskCard = GetDiskCardRect(scale);
+                DesignTokens.DrawGlassCard(g, diskCard, 9f * scale, pal, false);
+                float dcPad = 10f * scale;
+                string pctStr = _diskTotalGB > 0 ? string.Format("{0:F0}%", _diskUsedRatio * 100f) : "-";
+                Color barColor = _diskUsedRatio >= 0.90f ? pal.Danger : (_diskUsedRatio >= 0.78f ? pal.WarningAmber : pal.Accent);
+
+                RectangleF lblRect = new RectangleF(diskCard.X + dcPad, diskCard.Y + 8f * scale, diskCard.Width - dcPad * 2 - 36f * scale, 16f * scale);
+                DesignTokens.DrawText(g, _diskLabel, DesignTokens.FontCaptionBold, pal.TextPrimary, lblRect, lsf);
+                RectangleF pctRect = new RectangleF(diskCard.Right - dcPad - 40f * scale, diskCard.Y + 8f * scale, 40f * scale, 16f * scale);
+                DesignTokens.DrawText(g, pctStr, DesignTokens.FontMono, barColor, pctRect, rsf);
+
+                float barH = 6f * scale;
+                RectangleF trackRect = new RectangleF(diskCard.X + dcPad, diskCard.Y + 29f * scale, diskCard.Width - dcPad * 2, barH);
+                using (GraphicsPath tp = DesignTokens.CreateRoundedRect(trackRect, barH / 2f))
+                using (SolidBrush tb = new SolidBrush(pal.IsDark ? Color.FromArgb(33, 38, 45) : pal.SegmentedTrackBg))
+                {
+                    g.FillPath(tb, tp);
+                }
+                if (_diskUsedRatio > 0.01f)
+                {
+                    float fw = Math.Max(barH, trackRect.Width * _diskUsedRatio);
+                    RectangleF fillRect = new RectangleF(trackRect.X, trackRect.Y, fw, barH);
+                    using (GraphicsPath fp = DesignTokens.CreateRoundedRect(fillRect, barH / 2f))
+                    using (SolidBrush fb = new SolidBrush(barColor))
+                    {
+                        g.FillPath(fb, fp);
+                    }
+                }
+
+                string capStr = _diskTotalGB > 0
+                    ? string.Format("已用 {0:F0} GB / {1:F0} GB", _diskUsedGB, _diskTotalGB)
+                    : "容量读取中...";
+                RectangleF capRect = new RectangleF(diskCard.X + dcPad, diskCard.Y + 41f * scale, diskCard.Width - dcPad * 2, 18f * scale);
+                DesignTokens.DrawText(g, capStr, DesignTokens.FontMono, pal.TextSecondary, capRect, lsf);
+
+                RectangleF adminRect = GetAdminRect(scale);
+                Color adminFill = _adminHover ? pal.BtnSecondaryHover : pal.CardBg;
+                using (GraphicsPath ap = DesignTokens.CreateRoundedRect(adminRect, 8f * scale))
+                using (SolidBrush ab = new SolidBrush(adminFill))
+                using (Pen apen = new Pen(pal.CardBorder, 1f))
+                {
+                    g.FillPath(ab, ap);
+                    g.DrawPath(apen, ap);
+                }
+
+                float dotSz = 7f * scale;
+                float dotX = adminRect.X + 10f * scale;
+                float dotY = adminRect.Y + (adminRect.Height - dotSz) / 2f;
+                using (SolidBrush db = new SolidBrush(_isAdmin ? pal.SuccessDot : pal.WarningAmber))
+                {
+                    g.FillEllipse(db, dotX, dotY, dotSz, dotSz);
+                }
+                string adminText = _isAdmin ? "已获管理员权限" : "普通权限 · 点击提权";
+                RectangleF atr = new RectangleF(dotX + dotSz + 8f * scale, adminRect.Y, adminRect.Right - (dotX + dotSz + 14f * scale), adminRect.Height);
+                DesignTokens.DrawText(g, adminText, DesignTokens.FontCaption, pal.TextSecondary, atr, lsf);
             }
         }
     }

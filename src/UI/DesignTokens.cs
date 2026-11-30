@@ -138,66 +138,66 @@ namespace OmniUninstaller
         {
             ThemePalette p = new ThemePalette();
             p.IsDark = true;
-            p.WindowBg = Color.FromArgb(24, 24, 27);
-            p.TitlebarBg = Color.FromArgb(28, 28, 31);
-            p.SidebarBg = Color.FromArgb(30, 30, 30);         // #1E1E1E
-            p.WorkspaceBg = Color.FromArgb(24, 24, 27);
-            p.CardBg = Color.FromArgb(35, 35, 38);
-            p.SubtleCardBg = Color.FromArgb(44, 44, 48);
-            p.InputBg = Color.FromArgb(40, 40, 44);
-            p.InputFocusBg = Color.FromArgb(48, 48, 53);
+            p.WindowBg = Color.FromArgb(13, 17, 23);          // #0D1117 深海墨蓝底色
+            p.TitlebarBg = Color.FromArgb(13, 17, 23);        // #0D1117
+            p.SidebarBg = Color.FromArgb(10, 14, 20);         // #0A0E14 导航层
+            p.WorkspaceBg = Color.FromArgb(13, 17, 23);       // #0D1117 主工作区
+            p.CardBg = Color.FromArgb(22, 27, 34);            // #161B22 磨砂卡片容器
+            p.SubtleCardBg = Color.FromArgb(28, 34, 43);      // #1C222B 次级底层
+            p.InputBg = Color.FromArgb(22, 27, 34);
+            p.InputFocusBg = Color.FromArgb(30, 37, 47);
 
-            p.Hairline = Color.FromArgb(26, 255, 255, 255);   // rgba(255,255,255,0.10)
-            p.StrongHairline = Color.FromArgb(40, 255, 255, 255);
-            p.CardBorder = Color.FromArgb(28, 255, 255, 255);
-            p.TopSpecular = Color.FromArgb(32, 255, 255, 255); // rgba(255,255,255,0.12)
+            p.Hairline = Color.FromArgb(26, 240, 246, 252);   // 1px 细微边框
+            p.StrongHairline = Color.FromArgb(46, 240, 246, 252);
+            p.CardBorder = Color.FromArgb(34, 240, 246, 252);
+            p.TopSpecular = Color.FromArgb(24, 255, 255, 255);
 
-            p.Accent = Color.FromArgb(10, 132, 255);          // #0A84FF
-            p.AccentHover = Color.FromArgb(36, 146, 255);
-            p.AccentActive = Color.FromArgb(0, 112, 224);
-            p.AccentSoftFill = Color.FromArgb(42, 10, 132, 255);
-            p.FocusRing = Color.FromArgb(95, 10, 132, 255);
+            p.Accent = Color.FromArgb(0, 210, 255);           // #00D2FF 电光青蓝
+            p.AccentHover = Color.FromArgb(56, 222, 255);
+            p.AccentActive = Color.FromArgb(0, 180, 220);
+            p.AccentSoftFill = Color.FromArgb(28, 0, 210, 255);
+            p.FocusRing = Color.FromArgb(90, 0, 210, 255);
 
-            p.Danger = Color.FromArgb(255, 69, 58);           // #FF453A
-            p.DangerSoftFill = Color.FromArgb(34, 255, 69, 58);
-            p.DangerSoftHover = Color.FromArgb(56, 255, 69, 58);
-            p.DangerBorder = Color.FromArgb(88, 255, 69, 58);
+            p.Danger = Color.FromArgb(239, 68, 68);           // #EF4444 高风险红
+            p.DangerSoftFill = Color.FromArgb(28, 239, 68, 68);
+            p.DangerSoftHover = Color.FromArgb(46, 239, 68, 68);
+            p.DangerBorder = Color.FromArgb(88, 239, 68, 68);
 
-            p.SwitchOn = Color.FromArgb(48, 209, 88);         // #30D158
-            p.SwitchOff = Color.FromArgb(62, 62, 68);
-            p.SuccessDot = Color.FromArgb(48, 209, 88);
-            p.WarningAmber = Color.FromArgb(255, 159, 10);
+            p.SwitchOn = Color.FromArgb(16, 185, 129);        // #10B981 安全翡翠绿
+            p.SwitchOff = Color.FromArgb(48, 54, 61);
+            p.SuccessDot = Color.FromArgb(16, 185, 129);      // #10B981
+            p.WarningAmber = Color.FromArgb(245, 158, 11);    // #F59E0B 谨慎琥珀黄
 
-            p.TextPrimary = Color.FromArgb(245, 245, 247);    // #F5F5F7
-            p.TextSecondary = Color.FromArgb(164, 164, 170);
-            p.TextMuted = Color.FromArgb(124, 124, 132);
-            p.TextOnAccent = Color.White;
+            p.TextPrimary = Color.FromArgb(240, 246, 252);    // #F0F6FC
+            p.TextSecondary = Color.FromArgb(139, 148, 158);  // #8B949E
+            p.TextMuted = Color.FromArgb(110, 118, 129);      // #6E7681
+            p.TextOnAccent = Color.FromArgb(6, 19, 27);       // 高对比深墨文字配电光青蓝主按钮
 
-            p.BtnSecondaryBg = Color.FromArgb(44, 44, 46);    // #2C2C2E
-            p.BtnSecondaryHover = Color.FromArgb(56, 56, 60);
-            p.BtnSecondaryActive = Color.FromArgb(66, 66, 70);
-            p.BtnSecondaryBorder = Color.FromArgb(32, 255, 255, 255);
-            p.BtnGhostHover = Color.FromArgb(20, 255, 255, 255); // rgba(255,255,255,0.08)
-            p.BtnGhostActive = Color.FromArgb(34, 255, 255, 255);
+            p.BtnSecondaryBg = Color.FromArgb(33, 38, 45);    // #21262D
+            p.BtnSecondaryHover = Color.FromArgb(44, 51, 61);
+            p.BtnSecondaryActive = Color.FromArgb(52, 60, 72);
+            p.BtnSecondaryBorder = Color.FromArgb(38, 240, 246, 252);
+            p.BtnGhostHover = Color.FromArgb(22, 240, 246, 252);
+            p.BtnGhostActive = Color.FromArgb(36, 240, 246, 252);
 
-            p.SidebarHover = Color.FromArgb(16, 255, 255, 255);
-            p.SidebarSelected = Color.FromArgb(42, 10, 132, 255);
-            p.TableHeaderBg = Color.FromArgb(32, 32, 36);
-            p.TableRowHover = Color.FromArgb(12, 255, 255, 255);
-            p.TableRowSelected = Color.FromArgb(42, 10, 132, 255);
-            p.TableRowSelectedBorder = Color.FromArgb(95, 10, 132, 255);
-            p.SegmentedTrackBg = Color.FromArgb(36, 36, 40);
-            p.SegmentedThumbBg = Color.FromArgb(54, 54, 59);
-            p.ScrollbarThumb = Color.FromArgb(88, 255, 255, 255);
-            p.PopoverBg = Color.FromArgb(40, 40, 44);
-            p.PopoverShadow = Color.FromArgb(90, 0, 0, 0);
+            p.SidebarHover = Color.FromArgb(18, 240, 246, 252);
+            p.SidebarSelected = Color.FromArgb(28, 0, 210, 255);
+            p.TableHeaderBg = Color.FromArgb(20, 25, 32);
+            p.TableRowHover = Color.FromArgb(14, 240, 246, 252);
+            p.TableRowSelected = Color.FromArgb(28, 0, 210, 255);
+            p.TableRowSelectedBorder = Color.FromArgb(95, 0, 210, 255);
+            p.SegmentedTrackBg = Color.FromArgb(22, 27, 34);
+            p.SegmentedThumbBg = Color.FromArgb(38, 45, 56);
+            p.ScrollbarThumb = Color.FromArgb(80, 240, 246, 252);
+            p.PopoverBg = Color.FromArgb(26, 32, 41);
+            p.PopoverShadow = Color.FromArgb(110, 0, 0, 0);
             return p;
         }
     }
 
     internal static class DesignTokens
     {
-        private static ThemePalette _current = ThemePalette.Light;
+        private static ThemePalette _current = ThemePalette.Dark;
         private static string _uiFontFamily;
         private static string _monoFontFamily;
 
@@ -210,6 +210,8 @@ namespace OmniUninstaller
         private static Font _fontCaption;
         private static Font _fontCaptionBold;
         private static Font _fontMono;
+        private static Font _fontMonoBold;
+        private static Font _fontHeroMetric;
 
         public static Font FontTitle { get { return _fontTitle ?? (_fontTitle = CreateTitleFont()); } }
         public static Font FontSection { get { return _fontSection ?? (_fontSection = CreateSectionFont()); } }
@@ -220,6 +222,8 @@ namespace OmniUninstaller
         public static Font FontCaption { get { return _fontCaption ?? (_fontCaption = CreateCaptionFont(false)); } }
         public static Font FontCaptionBold { get { return _fontCaptionBold ?? (_fontCaptionBold = CreateCaptionFont(true)); } }
         public static Font FontMono { get { return _fontMono ?? (_fontMono = CreateMonoFont()); } }
+        public static Font FontMonoBold { get { return _fontMonoBold ?? (_fontMonoBold = CreateMonoBoldFont()); } }
+        public static Font FontHeroMetric { get { return _fontHeroMetric ?? (_fontHeroMetric = CreateHeroMetricFont()); } }
 
         public static ThemePalette Current
         {
@@ -380,6 +384,16 @@ namespace OmniUninstaller
             return new Font(GetMonoFontFamily(), 9.0F, FontStyle.Regular, GraphicsUnit.Point);
         }
 
+        public static Font CreateMonoBoldFont()
+        {
+            return new Font(GetMonoFontFamily(), 9.5F, FontStyle.Bold, GraphicsUnit.Point);
+        }
+
+        public static Font CreateHeroMetricFont()
+        {
+            return new Font(GetMonoFontFamily(), 21.0F, FontStyle.Bold, GraphicsUnit.Point);
+        }
+
         public static Color LerpColor(Color a, Color b, float t)
         {
             if (t <= 0f) return a;
@@ -442,6 +456,30 @@ namespace OmniUninstaller
                 {
                     g.FillPath(sb, sp);
                 }
+            }
+        }
+
+        public static void DrawGlassCard(Graphics g, RectangleF rect, float radius, ThemePalette pal, bool highlightAccent)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (GraphicsPath gp = CreateRoundedRect(rect, radius))
+            using (SolidBrush fb = new SolidBrush(pal.CardBg))
+            {
+                g.FillPath(fb, gp);
+                GraphicsState st = g.Save();
+                g.SetClip(gp);
+                using (Pen tp = new Pen(pal.TopSpecular, 1f))
+                {
+                    g.DrawLine(tp, rect.X + 4, rect.Y + 1, rect.Right - 4, rect.Y + 1);
+                }
+                g.Restore(st);
+            }
+            RectangleF br = new RectangleF(rect.X + 0.5f, rect.Y + 0.5f, rect.Width - 1f, rect.Height - 1f);
+            Color borderColor = highlightAccent ? Color.FromArgb(110, pal.Accent) : pal.CardBorder;
+            using (GraphicsPath bp = CreateRoundedRect(br, Math.Max(0.5f, radius - 0.5f)))
+            using (Pen pen = new Pen(borderColor, 1f))
+            {
+                g.DrawPath(pen, bp);
             }
         }
     }

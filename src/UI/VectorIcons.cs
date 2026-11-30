@@ -37,6 +37,9 @@ namespace OmniUninstaller
         Copy,
         Shield,
         ChevronDown,
+        ChevronRight,
+        Overview,
+        Whitelist,
         WinMinimize,
         WinMaximize,
         WinRestore,
@@ -66,26 +69,23 @@ namespace OmniUninstaller
                 {
                     case MacIconKind.AppLogo:
                     {
-                        // Electronic Trash Bin badge (rubbish T)
-                        using (GraphicsPath rp = DesignTokens.CreateRoundedRect(bounds, w * 0.24f))
+                        // Fluent dark-tech cyan badge with electronic trash bin glyph (rubbish T)
+                        using (GraphicsPath rp = DesignTokens.CreateRoundedRect(bounds, w * 0.25f))
                         using (LinearGradientBrush bg = new LinearGradientBrush(
                             bounds,
-                            Color.FromArgb(255, 22, 152, 255),
-                            Color.FromArgb(255, 0, 98, 224),
-                            90f))
+                            Color.FromArgb(255, 0, 210, 255),
+                            Color.FromArgb(255, 0, 128, 214),
+                            135f))
                         {
                             g.FillPath(bg, rp);
                         }
-                        float bsw = Math.Max(1.1f, w * 0.072f);
-                        using (Pen wp = new Pen(Color.White, bsw))
-                        using (Pen cp = new Pen(Color.FromArgb(255, 130, 245, 255), Math.Max(1f, w * 0.055f)))
-                        using (SolidBrush cyanDot = new SolidBrush(Color.FromArgb(255, 130, 245, 255)))
+                        float bsw = Math.Max(1.1f, w * 0.078f);
+                        using (Pen wp = new Pen(Color.FromArgb(255, 6, 19, 27), bsw))
+                        using (SolidBrush cyanDot = new SolidBrush(Color.FromArgb(255, 6, 19, 27)))
                         {
                             wp.StartCap = LineCap.Round;
                             wp.EndCap = LineCap.Round;
                             wp.LineJoin = LineJoin.Round;
-                            cp.StartCap = LineCap.Round;
-                            cp.EndCap = LineCap.Round;
 
                             float lidY = y + h * 0.31f;
                             g.DrawLines(wp, new PointF[]
@@ -103,13 +103,11 @@ namespace OmniUninstaller
                                 new PointF(x + w * 0.66f, y + h * 0.79f),
                                 new PointF(x + w * 0.34f, y + h * 0.79f)
                             });
-                            g.DrawLine(cp, x + w * 0.50f, y + h * 0.46f, x + w * 0.50f, y + h * 0.68f);
-                            float dr = Math.Max(1.0f, w * 0.045f);
-                            g.FillEllipse(cyanDot, x + w * 0.50f - dr, y + h * 0.69f - dr, dr * 2f, dr * 2f);
+                            g.DrawLine(wp, x + w * 0.50f, y + h * 0.46f, x + w * 0.50f, y + h * 0.68f);
                             g.DrawLine(wp, x + w * 0.39f, y + h * 0.46f, x + w * 0.41f, y + h * 0.68f);
                             g.DrawLine(wp, x + w * 0.61f, y + h * 0.46f, x + w * 0.59f, y + h * 0.68f);
-                            float lr = Math.Max(0.9f, w * 0.032f);
-                            g.FillEllipse(cyanDot, x + w * 0.72f - lr, lidY - h * 0.07f - lr, lr * 2f, lr * 2f);
+                            float lr = Math.Max(0.9f, w * 0.036f);
+                            g.FillEllipse(cyanDot, x + w * 0.74f - lr, lidY - h * 0.07f - lr, lr * 2f, lr * 2f);
                         }
                         break;
                     }
@@ -457,6 +455,43 @@ namespace OmniUninstaller
                             new PointF(x + w * 0.22f, y + h * 0.36f),
                             new PointF(x + w * 0.50f, y + h * 0.66f),
                             new PointF(x + w * 0.78f, y + h * 0.36f)
+                        });
+                        break;
+                    }
+                    case MacIconKind.ChevronRight:
+                    {
+                        g.DrawLines(pen, new PointF[]
+                        {
+                            new PointF(x + w * 0.36f, y + h * 0.22f),
+                            new PointF(x + w * 0.66f, y + h * 0.50f),
+                            new PointF(x + w * 0.36f, y + h * 0.78f)
+                        });
+                        break;
+                    }
+                    case MacIconKind.Overview:
+                    {
+                        DrawRoundedBox(g, pen, x + w * 0.12f, y + h * 0.12f, w * 0.34f, h * 0.44f, 1.8f);
+                        DrawRoundedBox(g, pen, x + w * 0.54f, y + h * 0.12f, w * 0.34f, h * 0.28f, 1.8f);
+                        DrawRoundedBox(g, pen, x + w * 0.12f, y + h * 0.64f, w * 0.34f, h * 0.24f, 1.8f);
+                        DrawRoundedBox(g, pen, x + w * 0.54f, y + h * 0.48f, w * 0.34f, h * 0.40f, 1.8f);
+                        break;
+                    }
+                    case MacIconKind.Whitelist:
+                    {
+                        g.DrawPolygon(pen, new PointF[]
+                        {
+                            new PointF(x + w * 0.50f, y + h * 0.10f),
+                            new PointF(x + w * 0.84f, y + h * 0.24f),
+                            new PointF(x + w * 0.78f, y + h * 0.64f),
+                            new PointF(x + w * 0.50f, y + h * 0.90f),
+                            new PointF(x + w * 0.22f, y + h * 0.64f),
+                            new PointF(x + w * 0.16f, y + h * 0.24f)
+                        });
+                        g.DrawLines(pen, new PointF[]
+                        {
+                            new PointF(x + w * 0.34f, y + h * 0.50f),
+                            new PointF(x + w * 0.46f, y + h * 0.63f),
+                            new PointF(x + w * 0.68f, y + h * 0.38f)
                         });
                         break;
                     }

@@ -173,6 +173,7 @@ namespace OmniUninstaller
         public bool JunkScanEmptyAndOrphanFolders { get; set; }
         public int JunkLargeFileThresholdMB { get; set; }
         public List<string> CustomFolders { get; set; }
+        public List<string> JunkWhitelist { get; set; }
 
         public ScanConfig()
         {
@@ -185,6 +186,7 @@ namespace OmniUninstaller
             JunkScanEmptyAndOrphanFolders = true;
             JunkLargeFileThresholdMB = 50;
             CustomFolders = new List<string>();
+            JunkWhitelist = new List<string>();
         }
 
         public static string GetDataDirectory()
@@ -226,6 +228,8 @@ namespace OmniUninstaller
                     {
                         if (cfg.CustomFolders == null)
                             cfg.CustomFolders = new List<string>();
+                        if (cfg.JunkWhitelist == null)
+                            cfg.JunkWhitelist = new List<string>();
                         if (cfg.JunkLargeFileThresholdMB <= 0)
                             cfg.JunkLargeFileThresholdMB = 50;
                         return cfg;
@@ -266,15 +270,17 @@ namespace OmniUninstaller
         public bool HasSavedBounds { get; set; }
         public bool DarkMode { get; set; }
         public bool SidebarCollapsed { get; set; }
+        public int UiSchemaVersion { get; set; }
 
         public WindowStateConfig()
         {
-            Width = 1360;
-            Height = 820;
-            SplitterDistance = 326;
+            Width = 1440;
+            Height = 900;
+            SplitterDistance = 380;
             HasSavedBounds = false;
-            DarkMode = false; // Default clean macOS light mode, toggleable to dark mode anytime
+            DarkMode = true; // Fluent dark tech default (#0D1117)
             SidebarCollapsed = false;
+            UiSchemaVersion = 3;
         }
 
         public static string GetWindowStatePath()
@@ -301,7 +307,18 @@ namespace OmniUninstaller
                     JavaScriptSerializer ser = new JavaScriptSerializer();
                     WindowStateConfig cfg = ser.Deserialize<WindowStateConfig>(json);
                     if (cfg != null && cfg.Width >= 600 && cfg.Height >= 400)
+                    {
+                        if (cfg.UiSchemaVersion < 3)
+                        {
+                            cfg.UiSchemaVersion = 3;
+                            cfg.DarkMode = true;
+                            cfg.Width = 1440;
+                            cfg.Height = 900;
+                            cfg.HasSavedBounds = false;
+                            cfg.SidebarCollapsed = false;
+                        }
                         return cfg;
+                    }
                 }
             }
             catch
@@ -375,6 +392,7 @@ namespace OmniUninstaller
         public string WorryFreeHint { get; set; }
         public bool Checked { get; set; }
         public bool RequiresAdmin { get; set; }
+        public bool ExcludeFromGrandTotal { get; set; }
 
         private string _cachedSearchText;
 

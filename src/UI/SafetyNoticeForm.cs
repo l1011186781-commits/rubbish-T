@@ -85,6 +85,7 @@ namespace OmniUninstaller
             _btnConfirm.Variant = MacButtonVariant.Primary;
             _btnConfirm.CornerRadius = 8;
             _btnConfirm.ShortcutHint = "Enter";
+            _btnConfirm.CustomSurfaceColor = DesignTokens.Current.WindowBg;
             _btnConfirm.Font = DesignTokens.CreateBodyFont(true);
             _btnConfirm.Size = new Size(228, 36);
             _btnConfirm.Location = new Point(ClientSize.Width - 242, ClientSize.Height - 48);

@@ -113,7 +113,7 @@ namespace OmniUninstaller
 
                         foreach (string targetDir in dirBatch)
                         {
-                            if (!Directory.Exists(targetDir))
+                            if (!Directory.Exists(targetDir) || PathHelper.IsReparsePoint(targetDir))
                                 continue;
 
                             bool canClean = !PathHelper.IsProtectedSystemDirectory(targetDir) ||
@@ -124,7 +124,10 @@ namespace OmniUninstaller
                                 continue;
                             }
 
-                            if (it.Category == JunkCategory.WindowsCache || it.Category == JunkCategory.AppAndBrowserCache)
+                            bool useDirectPurge = (it.Category == JunkCategory.WindowsCache) ||
+                                                  (it.Category == JunkCategory.AppAndBrowserCache && it.Risk == JunkRiskLevel.Safe);
+
+                            if (useDirectPurge)
                             {
                                 int rf = 0;
                                 long fb = 0;

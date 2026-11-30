@@ -35,6 +35,7 @@ if not exist "%~dp0build" mkdir "%~dp0build"
     "%~dp0src\UI\MacControls.cs" ^
     "%~dp0src\UI\MacListAndDetail.cs" ^
     "%~dp0src\UI\MacJunkViews.cs" ^
+    "%~dp0src\UI\FluentViews.cs" ^
     "%~dp0src\UI\SafetyNoticeForm.cs" ^
     "%~dp0src\UI\CustomFoldersForm.cs" ^
     "%~dp0src\UI\LeftoverCleanupForm.cs" ^

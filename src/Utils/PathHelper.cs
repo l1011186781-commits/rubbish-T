@@ -350,6 +350,40 @@ namespace OmniUninstaller
             return totalBytes / 1024;
         }
 
+        public static bool IsReparsePoint(string path)
+        {
+            if (string.IsNullOrEmpty(path))
+                return false;
+            try
+            {
+                FileAttributes attr = File.GetAttributes(path);
+                return (attr & FileAttributes.ReparsePoint) != 0;
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
+        public static bool IsWhitelisted(string path, List<string> whitelist)
+        {
+            if (string.IsNullOrEmpty(path) || whitelist == null || whitelist.Count == 0)
+                return false;
+            string norm = NormalizePath(path);
+            if (string.IsNullOrEmpty(norm))
+                return false;
+            for (int i = 0; i < whitelist.Count; i++)
+            {
+                string w = NormalizePath(whitelist[i]);
+                if (string.IsNullOrEmpty(w))
+                    continue;
+                if (string.Equals(norm, w, StringComparison.OrdinalIgnoreCase) ||
+                    norm.StartsWith(w + "\\", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
+
         public static void CalculateDirectoryStatsRaw(
             string dirPath,
             int maxFiles,
@@ -358,12 +392,43 @@ namespace OmniUninstaller
             out long totalBytes,
             out DateTime latestWriteUtc)
         {
+            bool denied;
+            bool reparse;
+            CalculateDirectoryStatsSafe(dirPath, maxFiles, out fileCount, out subDirCount, out totalBytes, out latestWriteUtc, out denied, out reparse);
+        }
+
+        public static void CalculateDirectoryStatsSafe(
+            string dirPath,
+            int maxFiles,
+            out int fileCount,
+            out int subDirCount,
+            out long totalBytes,
+            out DateTime latestWriteUtc,
+            out bool hadAccessDenied,
+            out bool hadReparsePoint)
+        {
             fileCount = 0;
             subDirCount = 0;
             totalBytes = 0;
             latestWriteUtc = DateTime.MinValue;
+            hadAccessDenied = false;
+            hadReparsePoint = false;
             if (string.IsNullOrEmpty(dirPath) || !Directory.Exists(dirPath))
                 return;
+
+            try
+            {
+                if ((File.GetAttributes(dirPath) & FileAttributes.ReparsePoint) != 0)
+                {
+                    hadReparsePoint = true;
+                    return;
+                }
+            }
+            catch
+            {
+                hadAccessDenied = true;
+                return;
+            }
 
             Stack<string> stack = new Stack<string>(32);
             stack.Push(dirPath);
@@ -383,7 +448,10 @@ namespace OmniUninstaller
                     FIND_FIRST_EX_LARGE_FETCH);
 
                 if (handle == invalidHandle || handle == IntPtr.Zero)
+                {
+                    hadAccessDenied = true;
                     continue;
+                }
 
                 try
                 {
@@ -407,7 +475,9 @@ namespace OmniUninstaller
                         if ((findData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
                         {
                             subDirCount++;
-                            if ((findData.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0)
+                            if ((findData.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+                                hadReparsePoint = true;
+                            else
                                 stack.Push(current.EndsWith("\\", StringComparison.Ordinal) ? (current + name) : (current + "\\" + name));
                         }
                         else

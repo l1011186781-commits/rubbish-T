@@ -81,10 +81,10 @@ namespace OmniUninstaller
             List<JunkItem> merged = new List<JunkItem>(tWin.Result.Count + tApp.Result.Count + tFolders.Result.Count + tLarge.Result.Count);
             Dictionary<string, JunkItem> dedup = new Dictionary<string, JunkItem>(StringComparer.OrdinalIgnoreCase);
 
-            MergeList(tWin.Result, dedup, merged);
-            MergeList(tApp.Result, dedup, merged);
-            MergeList(tFolders.Result, dedup, merged);
-            MergeList(tLarge.Result, dedup, merged);
+            MergeList(tWin.Result, dedup, merged, config.JunkWhitelist);
+            MergeList(tApp.Result, dedup, merged, config.JunkWhitelist);
+            MergeList(tFolders.Result, dedup, merged, config.JunkWhitelist);
+            MergeList(tLarge.Result, dedup, merged, config.JunkWhitelist);
 
             merged.Sort(delegate(JunkItem a, JunkItem b)
             {
@@ -98,11 +98,21 @@ namespace OmniUninstaller
             return merged;
         }
 
-        private static void MergeList(List<JunkItem> source, Dictionary<string, JunkItem> dedup, List<JunkItem> target)
+        private static void MergeList(List<JunkItem> source, Dictionary<string, JunkItem> dedup, List<JunkItem> target, List<string> whitelist)
         {
             if (source == null) return;
             foreach (JunkItem it in source)
             {
+                if (!it.IsRecycleBin && PathHelper.IsWhitelisted(it.Path, whitelist))
+                    continue;
+                if (it.AdditionalPaths != null && it.AdditionalPaths.Count > 0 && whitelist != null && whitelist.Count > 0)
+                {
+                    for (int i = it.AdditionalPaths.Count - 1; i >= 0; i--)
+                    {
+                        if (PathHelper.IsWhitelisted(it.AdditionalPaths[i], whitelist))
+                            it.AdditionalPaths.RemoveAt(i);
+                    }
+                }
                 string key = (it.Path ?? "") + "|" + (it.FilePattern ?? "");
                 if (dedup.ContainsKey(key))
                     continue;
@@ -122,7 +132,8 @@ namespace OmniUninstaller
             s.TotalCount = items.Count;
             foreach (JunkItem it in items)
             {
-                s.TotalBytes += it.SizeBytes;
+                if (!it.ExcludeFromGrandTotal)
+                    s.TotalBytes += it.SizeBytes;
                 switch (it.Category)
                 {
                     case JunkCategory.WindowsCache:
@@ -954,8 +965,8 @@ namespace OmniUninstaller
                 "QQ FileRecv 接收文件目录 (谨慎)",
                 qqDocs,
                 "QQ 聊天中“接收的文件”默认存储目录（含文档、音频与安装包）",
-                "删除将清理他人通过 QQ 发给您的本地文件（默认保留您在 D:\\qq缓存 的独立自定义文件夹）。",
-                "请谨慎评估：删前建议先打开目录确认里面没有重要作业/工作文件。",
+                "删除将清理他人通过 QQ 发给您的本地文件（如需保留可在“白名单与设置”中添加排除目录）。",
+                "请谨慎评估：删前建议先打开目录确认里面没有重要工作/个人文件。",
                 JunkRiskLevel.Caution, false, 256 * 1024);
 
             // --- 3. Tencent QQLive / TenioDL / WeGame Caches ---
@@ -1246,15 +1257,17 @@ namespace OmniUninstaller
                     int files, subDirs;
                     long bytes;
                     DateTime latestWrite;
-                    PathHelper.CalculateDirectoryStatsRaw(dirPath, 6000, out files, out subDirs, out bytes, out latestWrite);
+                    bool hadAccessDenied;
+                    bool hadReparsePoint;
+                    PathHelper.CalculateDirectoryStatsSafe(dirPath, 6000, out files, out subDirs, out bytes, out latestWrite, out hadAccessDenied, out hadReparsePoint);
 
                     bool requiresAdmin = needAdminPf && (
                         (!string.IsNullOrEmpty(pf64) && dirPath.StartsWith(pf64 + "\\", StringComparison.OrdinalIgnoreCase)) ||
                         (!string.IsNullOrEmpty(pf86) && dirPath.StartsWith(pf86 + "\\", StringComparison.OrdinalIgnoreCase)) ||
                         (!string.IsNullOrEmpty(pData) && dirPath.StartsWith(pData + "\\", StringComparison.OrdinalIgnoreCase)));
 
-                    // Strictly Empty folder
-                    if (files == 0)
+                    // Strictly Empty folder (never treat access-denied or reparse-point directories as empty!)
+                    if (files == 0 && !hadAccessDenied && !hadReparsePoint)
                     {
                         DateTime createdUtc = Directory.GetCreationTimeUtc(dirPath);
                         if (createdUtc > emptyGraceCutoffUtc && latestWrite > emptyGraceCutoffUtc)
@@ -1348,8 +1361,10 @@ namespace OmniUninstaller
                     int files, subDirs;
                     long bytes;
                     DateTime latestWrite;
-                    PathHelper.CalculateDirectoryStatsRaw(dirPath, 200, out files, out subDirs, out bytes, out latestWrite);
-                    if (files > 0)
+                    bool hadAccessDenied;
+                    bool hadReparsePoint;
+                    PathHelper.CalculateDirectoryStatsSafe(dirPath, 200, out files, out subDirs, out bytes, out latestWrite, out hadAccessDenied, out hadReparsePoint);
+                    if (files > 0 || hadAccessDenied || hadReparsePoint)
                         return;
                     if (latestWrite > emptyGraceCutoffUtc)
                         return;
@@ -1381,16 +1396,24 @@ namespace OmniUninstaller
             long thresholdBytes = Math.Max(10L, config.JunkLargeFileThresholdMB) * 1024L * 1024L;
 
             List<string> searchRoots = new List<string>();
-            AddIfDirExists(searchRoots, PathHelper.NormalizePath(Path.GetTempPath()));
-            AddIfDirExists(searchRoots, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CrashDumps"));
+            string normUserTemp = PathHelper.NormalizePath(Path.GetTempPath());
+            string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string normCrashDumps = !string.IsNullOrEmpty(localApp) ? PathHelper.NormalizePath(Path.Combine(localApp, "CrashDumps")) : "";
             string winDir = PathHelper.NormalizePath(Environment.GetFolderPath(Environment.SpecialFolder.Windows));
-            if (!string.IsNullOrEmpty(winDir))
-                AddIfDirExists(searchRoots, Path.Combine(winDir, "Temp"));
+            string normWinTemp = !string.IsNullOrEmpty(winDir) ? PathHelper.NormalizePath(Path.Combine(winDir, "Temp")) : "";
+
+            AddIfDirExists(searchRoots, normUserTemp);
+            AddIfDirExists(searchRoots, normCrashDumps);
+            AddIfDirExists(searchRoots, normWinTemp);
 
             if (config.JunkIncludeDownloadsInstallers)
             {
-                AddIfDirExists(searchRoots, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads"));
-                AddIfDirExists(searchRoots, Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory));
+                string up = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                if (!string.IsNullOrEmpty(up))
+                    AddIfDirExists(searchRoots, Path.Combine(up, "Downloads"));
+                string desk = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+                if (!string.IsNullOrEmpty(desk))
+                    AddIfDirExists(searchRoots, desk);
             }
 
             if (config.CustomFolders != null)
@@ -1407,8 +1430,10 @@ namespace OmniUninstaller
             Parallel.ForEach(searchRoots, opts, delegate(string root)
             {
                 bool isDownloadsOrDesktop = PathHelper.IsSharedLandingDirectory(root);
-                bool isTempOrDump = root.IndexOf("\\Temp", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                    root.EndsWith("\\CrashDumps", StringComparison.OrdinalIgnoreCase);
+                bool isTempOrDump =
+                    (!string.IsNullOrEmpty(normUserTemp) && string.Equals(root, normUserTemp, StringComparison.OrdinalIgnoreCase)) ||
+                    (!string.IsNullOrEmpty(normWinTemp) && string.Equals(root, normWinTemp, StringComparison.OrdinalIgnoreCase)) ||
+                    (!string.IsNullOrEmpty(normCrashDumps) && string.Equals(root, normCrashDumps, StringComparison.OrdinalIgnoreCase));
                 bool isWinRoot = !string.IsNullOrEmpty(winDir) && root.StartsWith(winDir + "\\", StringComparison.OrdinalIgnoreCase);
 
                 ScanLargeFilesRecursive(root, 0, isDownloadsOrDesktop ? 2 : 1, thresholdBytes, isDownloadsOrDesktop, isTempOrDump, isWinRoot, seenFiles, lockObj, bag);
@@ -1429,7 +1454,7 @@ namespace OmniUninstaller
             object lockObj,
             ConcurrentBag<JunkItem> bag)
         {
-            if (depth > maxDepth || string.IsNullOrEmpty(dir))
+            if (depth > maxDepth || string.IsNullOrEmpty(dir) || PathHelper.IsReparsePoint(dir))
                 return;
 
             try
@@ -1471,6 +1496,7 @@ namespace OmniUninstaller
                         item.FileCount = 1;
                         item.LastModified = fi.LastWriteTime.ToString("yyyy-MM-dd");
                         item.RequiresAdmin = isWinRoot;
+                        item.ExcludeFromGrandTotal = isTempOrDump;
 
                         if (isTempOrDump || isJunkExt)
                         {
@@ -1478,7 +1504,7 @@ namespace OmniUninstaller
                             item.Checked = isTempOrDump;
                             item.Description = string.Format("占用超过 {0} 的大体积临时/转储或日志文件", JunkItem.FormatBytes(thresholdBytes));
                             item.CleanImpact = isTempOrDump
-                                ? "安全可删：属于大体积临时或崩溃转储文件，可直接释放空间。"
+                                ? "安全可删：属于大体积临时或崩溃转储文件，可直接释放空间（已包含在系统缓存总计中）。"
                                 : "建议核对：属于大体积日志或备份文件，确认无需排查/还原后可清理。";
                         }
                         else
