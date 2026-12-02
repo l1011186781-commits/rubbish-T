@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
@@ -432,15 +433,61 @@ namespace OmniUninstaller
             return path;
         }
 
+        [ThreadStatic]
+        private static Dictionary<int, SolidBrush> _tlsBrushCache;
+
+        private static StringFormat _sfNearCenterNoWrapEllipsis;
+        private static StringFormat _sfFarCenterNoWrap;
+        private static StringFormat _sfCenterCenterNoWrap;
+        private static StringFormat _sfNearWrap;
+
+        public static StringFormat SfNearCenterNoWrapEllipsis
+        {
+            get { return _sfNearCenterNoWrapEllipsis ?? (_sfNearCenterNoWrapEllipsis = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter }); }
+        }
+
+        public static StringFormat SfFarCenterNoWrap
+        {
+            get { return _sfFarCenterNoWrap ?? (_sfFarCenterNoWrap = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap }); }
+        }
+
+        public static StringFormat SfCenterCenterNoWrap
+        {
+            get { return _sfCenterCenterNoWrap ?? (_sfCenterCenterNoWrap = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap }); }
+        }
+
+        public static StringFormat SfNearWrap
+        {
+            get { return _sfNearWrap ?? (_sfNearWrap = new StringFormat { Alignment = StringAlignment.Near }); }
+        }
+
+        public static SolidBrush GetCachedBrush(Color color)
+        {
+            if (_tlsBrushCache == null)
+                _tlsBrushCache = new Dictionary<int, SolidBrush>(64);
+            int key = color.ToArgb();
+            SolidBrush b;
+            if (_tlsBrushCache.TryGetValue(key, out b))
+                return b;
+            if (_tlsBrushCache.Count >= 128)
+            {
+                foreach (SolidBrush old in _tlsBrushCache.Values)
+                {
+                    try { old.Dispose(); } catch { }
+                }
+                _tlsBrushCache.Clear();
+            }
+            b = new SolidBrush(color);
+            _tlsBrushCache[key] = b;
+            return b;
+        }
+
         public static void DrawText(Graphics g, string text, Font font, Color color, RectangleF rect, StringFormat format)
         {
             if (string.IsNullOrEmpty(text))
                 return;
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-            using (SolidBrush b = new SolidBrush(color))
-            {
-                g.DrawString(text, font, b, rect, format);
-            }
+            g.DrawString(text, font, GetCachedBrush(color), rect, format);
         }
 
         public static void DrawSoftCardShadow(Graphics g, RectangleF bounds, float radius)

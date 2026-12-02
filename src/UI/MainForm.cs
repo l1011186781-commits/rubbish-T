@@ -276,12 +276,20 @@ namespace OmniUninstaller
         private ScanSummary _lastSummary = new ScanSummary();
 
         private List<JunkItem> _allJunkItems = new List<JunkItem>();
+        private List<JunkItem> _scopedJunkItems = new List<JunkItem>();
         private List<JunkItem> _filteredJunkItems = new List<JunkItem>();
         private JunkScanSummary _junkSummary = new JunkScanSummary();
 
         private NavPage _currentPage = NavPage.JunkScan;
         private SoftwareFilterMode _softwareFilter = SoftwareFilterMode.All;
         private SegmentFilter _segmentFilter = SegmentFilter.All;
+        private bool _showOnlyCheckedJunk = false;
+        private int _lastSegScopeCount = -1;
+        private int _lastSegCheckedCount = -1;
+        private bool _lastSegShowChecked = false;
+        private List<SoftwareItem> _pendingEnrichItems;
+        private ScanSummary _pendingEnrichSummary;
+        private CancellationToken _pendingEnrichToken;
         private bool _isScanning = false;
         private bool _isScanningJunk = false;
         private bool _hasScannedJunk = false;
@@ -310,6 +318,12 @@ namespace OmniUninstaller
         private FluentOverviewView _overviewView;
         private FluentSettingsView _settingsView;
 
+        private Panel _junkToolbar;
+        private MacSegmentedControl _junkSelectionSeg;
+        private MacButton _btnJunkClearAll;
+        private MacButton _btnJunkSelectAll;
+        private MacButton _btnJunkSelectSafe;
+        private MacButton _btnJunkExpandToggle;
         private FluentGroupedJunkView _groupedJunkView;
         private FluentJunkDetailPanel _junkDetailPanel;
 
@@ -382,12 +396,14 @@ namespace OmniUninstaller
         {
             base.OnHandleCreated(e);
             NativeMethods.ApplyModernFramelessDwm(Handle, DesignTokens.Current.IsDark);
+            AttachEdgeForwarders();
         }
 
         protected override void WndProc(ref Message m)
         {
             if (m.Msg == WM_GETMINMAXINFO)
             {
+                base.WndProc(ref m);
                 WmGetMinMaxInfo(m.HWnd, m.LParam);
                 m.Result = IntPtr.Zero;
                 return;
@@ -397,28 +413,43 @@ namespace OmniUninstaller
                 int raw = unchecked((int)m.LParam.ToInt64());
                 int sx = (short)(raw & 0xFFFF);
                 int sy = (short)((raw >> 16) & 0xFFFF);
-                Point pt = PointToClient(new Point(sx, sy));
-                int grip = DesignTokens.Scale(this, 6);
-                bool left = pt.X <= grip;
-                bool right = pt.X >= ClientSize.Width - grip;
-                bool top = pt.Y <= grip;
-                bool bottom = pt.Y >= ClientSize.Height - grip;
-
-                if (top && left) { m.Result = (IntPtr)HTTOPLEFT; return; }
-                if (top && right) { m.Result = (IntPtr)HTTOPRIGHT; return; }
-                if (bottom && left) { m.Result = (IntPtr)HTBOTTOMLEFT; return; }
-                if (bottom && right) { m.Result = (IntPtr)HTBOTTOMRIGHT; return; }
-                if (left) { m.Result = (IntPtr)HTLEFT; return; }
-                if (right) { m.Result = (IntPtr)HTRIGHT; return; }
-                if (top) { m.Result = (IntPtr)HTTOP; return; }
-                if (bottom) { m.Result = (IntPtr)HTBOTTOM; return; }
+                int hit = HitTestResizeBorder(sx, sy);
+                if (hit != 0)
+                {
+                    m.Result = (IntPtr)hit;
+                    return;
+                }
             }
             base.WndProc(ref m);
+        }
+
+        private int HitTestResizeBorder(int screenX, int screenY)
+        {
+            if (WindowState != FormWindowState.Normal)
+                return 0;
+            Point pt = PointToClient(new Point(screenX, screenY));
+            int grip = DesignTokens.Scale(this, 6);
+            bool left = pt.X <= grip;
+            bool right = pt.X >= ClientSize.Width - grip;
+            bool top = pt.Y <= grip;
+            bool bottom = pt.Y >= ClientSize.Height - grip;
+
+            if (top && left) return HTTOPLEFT;
+            if (top && right) return HTTOPRIGHT;
+            if (bottom && left) return HTBOTTOMLEFT;
+            if (bottom && right) return HTBOTTOMRIGHT;
+            if (left) return HTLEFT;
+            if (right) return HTRIGHT;
+            if (top) return HTTOP;
+            if (bottom) return HTBOTTOM;
+            return 0;
         }
 
         private void WmGetMinMaxInfo(IntPtr hwnd, IntPtr lParam)
         {
             MINMAXINFO mmi = (MINMAXINFO)Marshal.PtrToStructure(lParam, typeof(MINMAXINFO));
+            int workW = 1920;
+            int workH = 1080;
             IntPtr monitor = MonitorFromWindow(hwnd, 2);
             if (monitor != IntPtr.Zero)
             {
@@ -428,13 +459,69 @@ namespace OmniUninstaller
                 {
                     RECT rcWork = mi.rcWork;
                     RECT rcMonitor = mi.rcMonitor;
+                    workW = Math.Max(640, rcWork.Right - rcWork.Left);
+                    workH = Math.Max(480, rcWork.Bottom - rcWork.Top);
                     mmi.ptMaxPosition.X = rcWork.Left - rcMonitor.Left;
                     mmi.ptMaxPosition.Y = rcWork.Top - rcMonitor.Top;
-                    mmi.ptMaxSize.X = rcWork.Right - rcWork.Left;
-                    mmi.ptMaxSize.Y = rcWork.Bottom - rcWork.Top;
+                    mmi.ptMaxSize.X = workW;
+                    mmi.ptMaxSize.Y = workH;
                 }
             }
+
+            int desiredMinW = Math.Max(1060, MinimumSize.Width);
+            int desiredMinH = Math.Max(680, MinimumSize.Height);
+            int clampedMinW = Math.Min(desiredMinW, Math.Max(640, workW - 24));
+            int clampedMinH = Math.Min(desiredMinH, Math.Max(480, workH - 24));
+            mmi.ptMinTrackSize.X = clampedMinW;
+            mmi.ptMinTrackSize.Y = clampedMinH;
             Marshal.StructureToPtr(mmi, lParam, true);
+        }
+
+        private class EdgeHitTestForwarder : NativeWindow
+        {
+            private const int HTTRANSPARENT = -1;
+            private readonly MainForm _owner;
+
+            public EdgeHitTestForwarder(MainForm owner, Control target)
+            {
+                _owner = owner;
+                if (target.IsHandleCreated)
+                    AssignHandle(target.Handle);
+                target.HandleCreated += delegate { ReleaseHandle(); if (target.IsHandleCreated) AssignHandle(target.Handle); };
+                target.HandleDestroyed += delegate { ReleaseHandle(); };
+            }
+
+            protected override void WndProc(ref Message m)
+            {
+                if (m.Msg == WM_NCHITTEST && _owner != null && !_owner.IsDisposed && _owner.WindowState == FormWindowState.Normal)
+                {
+                    int raw = unchecked((int)m.LParam.ToInt64());
+                    int sx = (short)(raw & 0xFFFF);
+                    int sy = (short)((raw >> 16) & 0xFFFF);
+                    if (_owner.HitTestResizeBorder(sx, sy) != 0)
+                    {
+                        m.Result = (IntPtr)HTTRANSPARENT;
+                        return;
+                    }
+                }
+                base.WndProc(ref m);
+            }
+        }
+
+        private readonly List<EdgeHitTestForwarder> _edgeForwarders = new List<EdgeHitTestForwarder>();
+        private bool _forwardersAttached = false;
+
+        private void AttachEdgeForwarders()
+        {
+            if (_forwardersAttached)
+                return;
+            _forwardersAttached = true;
+            Control[] outerControls = new Control[] { _sidebar, _titlebar, _statusBar, _workspace };
+            foreach (Control c in outerControls)
+            {
+                if (c != null)
+                    _edgeForwarders.Add(new EdgeHitTestForwarder(this, c));
+            }
         }
 
         protected override void Dispose(bool disposing)
@@ -609,9 +696,67 @@ namespace OmniUninstaller
             _settingsView.SettingsSaved += OnInlineSettingsSaved;
             _workspace.Controls.Add(_settingsView);
 
+            _junkToolbar = new DoubleBufferedPanel();
+            _junkToolbar.Visible = false;
+            _junkToolbar.Resize += delegate { LayoutJunkToolbar(); };
+            _workspace.Controls.Add(_junkToolbar);
+
+            _junkSelectionSeg = new MacSegmentedControl();
+            _junkSelectionSeg.SetSegments(new string[] { "全部视图 (0)", "仅看已选 (0)" }, 0);
+            _junkSelectionSeg.SelectedIndexChanged += delegate
+            {
+                _showOnlyCheckedJunk = (_junkSelectionSeg.SelectedIndex == 1);
+                ApplyFilterAndBind();
+            };
+            _junkToolbar.Controls.Add(_junkSelectionSeg);
+
+            _btnJunkClearAll = new MacButton();
+            _btnJunkClearAll.Text = "取消全选";
+            _btnJunkClearAll.Variant = MacButtonVariant.Secondary;
+            _btnJunkClearAll.CornerRadius = 7;
+            _btnJunkClearAll.Font = DesignTokens.CreateCaptionFont(true);
+            _btnJunkClearAll.Click += delegate { ClearAllVisibleJunk(); };
+            _toolTip.SetToolTip(_btnJunkClearAll, "清空当前所有勾选，方便重新逐项确认清理目标");
+            _junkToolbar.Controls.Add(_btnJunkClearAll);
+
+            _btnJunkSelectAll = new MacButton();
+            _btnJunkSelectAll.Text = "全选";
+            _btnJunkSelectAll.Variant = MacButtonVariant.Secondary;
+            _btnJunkSelectAll.CornerRadius = 7;
+            _btnJunkSelectAll.Font = DesignTokens.CreateCaptionFont(false);
+            _btnJunkSelectAll.Click += delegate { SelectAllVisibleJunk(); };
+            _junkToolbar.Controls.Add(_btnJunkSelectAll);
+
+            _btnJunkSelectSafe = new MacButton();
+            _btnJunkSelectSafe.Text = "仅选安全";
+            _btnJunkSelectSafe.Variant = MacButtonVariant.Secondary;
+            _btnJunkSelectSafe.CornerRadius = 7;
+            _btnJunkSelectSafe.Font = DesignTokens.CreateCaptionFont(false);
+            _btnJunkSelectSafe.Click += delegate { SelectOnlySafeJunk(); };
+            _junkToolbar.Controls.Add(_btnJunkSelectSafe);
+
+            _btnJunkExpandToggle = new MacButton();
+            _btnJunkExpandToggle.Text = "收起分组";
+            _btnJunkExpandToggle.Variant = MacButtonVariant.Ghost;
+            _btnJunkExpandToggle.CornerRadius = 7;
+            _btnJunkExpandToggle.Font = DesignTokens.CreateCaptionFont(false);
+            _btnJunkExpandToggle.Click += delegate
+            {
+                bool expand = _groupedJunkView.AreAnyCollapsed();
+                _groupedJunkView.SetExpandedAll(expand);
+                _btnJunkExpandToggle.Text = _groupedJunkView.AreAnyCollapsed() ? "展开全部" : "收起分组";
+            };
+            _junkToolbar.Controls.Add(_btnJunkExpandToggle);
+
             _groupedJunkView = new FluentGroupedJunkView();
             _groupedJunkView.SelectedItemChanged += OnJunkSelectionChanged;
-            _groupedJunkView.ItemCheckedChanged += delegate { UpdateJunkActionState(); };
+            _groupedJunkView.ItemCheckedChanged += delegate
+            {
+                if (_showOnlyCheckedJunk)
+                    ApplyFilterAndBind();
+                else
+                    UpdateJunkActionState();
+            };
             _groupedJunkView.ContextMenuStrip = BuildJunkContextMenu();
             _workspace.Controls.Add(_groupedJunkView);
 
@@ -780,6 +925,12 @@ namespace OmniUninstaller
             _btnScan.CustomSurfaceColor = pal.TitlebarBg;
             _btnSidebarToggle.CustomSurfaceColor = pal.TitlebarBg;
             _btnTheme.CustomSurfaceColor = pal.TitlebarBg;
+
+            _junkToolbar.BackColor = pal.WorkspaceBg;
+            _btnJunkClearAll.CustomSurfaceColor = pal.WorkspaceBg;
+            _btnJunkSelectAll.CustomSurfaceColor = pal.WorkspaceBg;
+            _btnJunkSelectSafe.CustomSurfaceColor = pal.WorkspaceBg;
+            _btnJunkExpandToggle.CustomSurfaceColor = pal.WorkspaceBg;
 
             _btnUninstall.CustomSurfaceColor = pal.CardBg;
             _btnQuietUninstall.CustomSurfaceColor = pal.CardBg;
@@ -971,12 +1122,60 @@ namespace OmniUninstaller
             rightW = Math.Max(minRight, Math.Min(rightW, usableW - minLeft - splitW));
             int leftW = Math.Max(200, usableW - rightW - splitW);
 
-            _groupedJunkView.SetBounds(padX, bodyTop, leftW, bodyH);
+            if (_currentPage == NavPage.JunkScan || _currentPage == NavPage.LargeFiles)
+            {
+                int tbH = DesignTokens.Scale(scale, 34);
+                int tbGap = DesignTokens.Scale(scale, 8);
+                _junkToolbar.SetBounds(padX, bodyTop, leftW, tbH);
+                LayoutJunkToolbar();
+                _groupedJunkView.SetBounds(padX, bodyTop + tbH + tbGap, leftW, Math.Max(120, bodyH - tbH - tbGap));
+            }
+            else
+            {
+                _groupedJunkView.SetBounds(padX, bodyTop, leftW, bodyH);
+            }
             _listView.SetBounds(padX, bodyTop, leftW, bodyH);
             _splitter.SetBounds(padX + leftW, bodyTop, splitW, bodyH);
             _junkDetailPanel.SetBounds(padX + leftW + splitW, bodyTop, rightW, bodyH);
             _softwareInspectorCol.SetBounds(padX + leftW + splitW, bodyTop, rightW, bodyH);
             LayoutSoftwareInspector();
+        }
+
+        private void LayoutJunkToolbar()
+        {
+            if (!_uiReady || _junkToolbar == null)
+                return;
+            float scale = DesignTokens.GetDpiScale(this);
+            int w = _junkToolbar.ClientSize.Width;
+            int h = _junkToolbar.ClientSize.Height;
+            if (w < 200 || h < 20) return;
+
+            int btnH = DesignTokens.Scale(scale, 28);
+            int y = (h - btnH) / 2;
+            int gap = DesignTokens.Scale(scale, 6);
+
+            int wExp = DesignTokens.Scale(scale, 68);
+            int wSafe = DesignTokens.Scale(scale, 76);
+            int wAll = DesignTokens.Scale(scale, 56);
+            int wClear = DesignTokens.Scale(scale, 84);
+            int segW = Math.Min(DesignTokens.Scale(scale, 206), Math.Max(DesignTokens.Scale(scale, 150), w - wClear - wAll - wSafe - wExp - gap * 5));
+
+            _junkSelectionSeg.SetBounds(0, y, segW, btnH);
+
+            bool showExpand = w >= segW + wClear + wAll + wSafe + wExp + gap * 4;
+            _btnJunkExpandToggle.Visible = showExpand;
+
+            int rightCursor = w;
+            if (showExpand)
+            {
+                _btnJunkExpandToggle.SetBounds(rightCursor - wExp, y, wExp, btnH);
+                rightCursor = _btnJunkExpandToggle.Left - gap;
+            }
+            _btnJunkSelectSafe.SetBounds(rightCursor - wSafe, y, wSafe, btnH);
+            rightCursor = _btnJunkSelectSafe.Left - gap;
+            _btnJunkSelectAll.SetBounds(rightCursor - wAll, y, wAll, btnH);
+            rightCursor = _btnJunkSelectAll.Left - gap;
+            _btnJunkClearAll.SetBounds(Math.Max(_junkSelectionSeg.Right + gap, rightCursor - wClear), y, wClear, btnH);
         }
 
         private void LayoutSoftwareInspector()
@@ -1059,14 +1258,21 @@ namespace OmniUninstaller
 
         private void RestoreWindowBounds()
         {
-            if (_windowState != null && _windowState.HasSavedBounds)
+            Rectangle work = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1440, 900);
+            int minW = Math.Min(Math.Max(960, MinimumSize.Width), Math.Max(640, work.Width - 24));
+            int minH = Math.Min(Math.Max(620, MinimumSize.Height), Math.Max(480, work.Height - 24));
+
+            if (_windowState != null && _windowState.HasSavedBounds &&
+                _windowState.Width >= minW && _windowState.Height >= minH)
             {
-                Rectangle candidate = new Rectangle(_windowState.X, _windowState.Y, _windowState.Width, _windowState.Height);
+                int w = Math.Max(minW, _windowState.Width);
+                int h = Math.Max(minH, _windowState.Height);
+                Rectangle candidate = new Rectangle(_windowState.X, _windowState.Y, w, h);
                 bool visibleOnAnyScreen = false;
                 foreach (Screen scr in Screen.AllScreens)
                 {
                     Rectangle inter = Rectangle.Intersect(scr.WorkingArea, candidate);
-                    if (inter.Width >= 240 && inter.Height >= 180)
+                    if (inter.Width >= 320 && inter.Height >= 240)
                     {
                         visibleOnAnyScreen = true;
                         break;
@@ -1080,7 +1286,7 @@ namespace OmniUninstaller
                 }
                 else
                 {
-                    Size = new Size(Math.Max(MinimumSize.Width, _windowState.Width), Math.Max(MinimumSize.Height, _windowState.Height));
+                    Size = new Size(Math.Min(work.Width, w), Math.Min(work.Height, h));
                 }
 
                 if (_windowState.IsMaximized)
@@ -1088,7 +1294,7 @@ namespace OmniUninstaller
             }
             else
             {
-                Size = new Size(1440, 900);
+                Size = new Size(Math.Min(work.Width, Math.Max(minW, 1440)), Math.Min(work.Height, Math.Max(minH, 900)));
             }
         }
 
@@ -1101,7 +1307,9 @@ namespace OmniUninstaller
 
                 bool isMax = WindowState == FormWindowState.Maximized;
                 Rectangle bounds = (WindowState == FormWindowState.Normal) ? Bounds : RestoreBounds;
-                if (bounds.Width >= 600 && bounds.Height >= 400)
+                int minSaveW = Math.Max(900, MinimumSize.Width);
+                int minSaveH = Math.Max(600, MinimumSize.Height);
+                if (bounds.Width >= minSaveW && bounds.Height >= minSaveH)
                 {
                     _windowState.X = bounds.X;
                     _windowState.Y = bounds.Y;
@@ -1124,7 +1332,7 @@ namespace OmniUninstaller
         {
             LayoutAll();
             _sidebar.RefreshDiskUsage();
-            StartJunkScanAsync(true);
+            // Scan installed apps first (~200ms), then trigger JunkScan in OnCoreScanReady so orphan folder & registry detection uses the complete active software footprint
             StartScanAsync();
 
             if (!_shownOnce)
@@ -1153,7 +1361,13 @@ namespace OmniUninstaller
                 return;
             }
             NavigateToKey("JunkScan");
-            _groupedJunkView.FocusCategory(category);
+            JunkCategory focusTarget = category;
+            if (category == JunkCategory.UselessFolders && _junkSummary != null &&
+                _junkSummary.UselessFolderCount == 0 && _junkSummary.RegistryJunkCount > 0)
+            {
+                focusTarget = JunkCategory.RegistryJunk;
+            }
+            _groupedJunkView.FocusCategory(focusTarget);
             UpdateJunkActionState();
         }
 
@@ -1228,6 +1442,7 @@ namespace OmniUninstaller
             _overviewView.Visible = _currentPage == NavPage.Overview;
             _settingsView.Visible = _currentPage == NavPage.Settings;
 
+            _junkToolbar.Visible = isJunkList;
             _groupedJunkView.Visible = isJunkList;
             _junkDetailPanel.Visible = isJunkList;
 
@@ -1306,9 +1521,10 @@ namespace OmniUninstaller
 
             ToolStripMenuItem mToggle = new ToolStripMenuItem("勾选 / 取消勾选此项", null, delegate { _groupedJunkView.ToggleSelectedChecked(); });
             mToggle.ShortcutKeyDisplayString = "Space";
-            ToolStripMenuItem mOpen = new ToolStripMenuItem("打开所在目录", null, delegate { OpenSelectedJunkFolder(); });
+            ToolStripMenuItem mOpen = new ToolStripMenuItem("打开所在位置", null, delegate { OpenSelectedJunkFolder(); });
             ToolStripMenuItem mSafeOnly = new ToolStripMenuItem("仅选择“安全可删”项", null, delegate { SelectOnlySafeJunk(); });
-            ToolStripMenuItem mToggleAll = new ToolStripMenuItem("全选 / 取消全选", null, delegate { ToggleAllVisibleJunk(); });
+            ToolStripMenuItem mSelectAll = new ToolStripMenuItem("全选当前列表", null, delegate { SelectAllVisibleJunk(); });
+            ToolStripMenuItem mClearAll = new ToolStripMenuItem("取消全选（全部不选）", null, delegate { ClearAllVisibleJunk(); });
             ToolStripMenuItem mCopy = new ToolStripMenuItem("复制垃圾详情与路径", null, OnCopyDetailClick);
             mCopy.ShortcutKeyDisplayString = "Ctrl+C";
 
@@ -1316,7 +1532,7 @@ namespace OmniUninstaller
             {
                 mToggle, mOpen,
                 new ToolStripSeparator(),
-                mSafeOnly, mToggleAll,
+                mSafeOnly, mSelectAll, mClearAll,
                 new ToolStripSeparator(),
                 mCopy
             });
@@ -1412,7 +1628,19 @@ namespace OmniUninstaller
                     }
 
                     if (_smokeTestMode && !_isScanning)
+                    {
                         RunSmokeVerificationAndClose();
+                        return;
+                    }
+
+                    if (_pendingEnrichItems != null)
+                    {
+                        List<SoftwareItem> ei = _pendingEnrichItems;
+                        ScanSummary es = _pendingEnrichSummary;
+                        CancellationToken et = _pendingEnrichToken;
+                        _pendingEnrichItems = null;
+                        StartEnrichWorker(ei, es, et);
+                    }
                 });
             });
             t.IsBackground = true;
@@ -1474,6 +1702,13 @@ namespace OmniUninstaller
 
             _isScanning = false;
             UpdateScanButtonForMode();
+            bool chainedJunk = false;
+            if (!_hasScannedJunk && !_isScanningJunk)
+            {
+                chainedJunk = true;
+                StartJunkScanAsync(true);
+            }
+
             if (_currentPage == NavPage.Uninstall)
             {
                 _statusBar.StatusText = string.Format(
@@ -1489,6 +1724,20 @@ namespace OmniUninstaller
                 return;
             }
 
+            if (chainedJunk || _isScanningJunk)
+            {
+                // Defer folder-size & icon disk traversal until JunkScan finishes so both scanners don't saturate SSD queues simultaneously
+                _pendingEnrichItems = items;
+                _pendingEnrichSummary = summary;
+                _pendingEnrichToken = token;
+                return;
+            }
+
+            StartEnrichWorker(items, summary, token);
+        }
+
+        private void StartEnrichWorker(List<SoftwareItem> items, ScanSummary summary, CancellationToken token)
+        {
             Stopwatch enrichSw = Stopwatch.StartNew();
             Thread enrichThread = new Thread(delegate()
             {
@@ -1572,7 +1821,11 @@ namespace OmniUninstaller
                 NavigateToKey("JunkScan");
                 ApplyFilterAndBind();
                 bool junkOk = _filteredJunkItems.Count >= 1;
-                Environment.ExitCode = (softOk && junkOk) ? 0 : 3;
+                Size origSize = Size;
+                Size = new Size(300, 200);
+                bool minEnforced = Size.Width >= 960 && Size.Height >= 620;
+                Size = origSize;
+                Environment.ExitCode = (softOk && junkOk && minEnforced) ? 0 : 3;
             }
             Close();
         }
@@ -1607,8 +1860,10 @@ namespace OmniUninstaller
             else if (largeOnly)
                 statusLine = string.Format("共发现 {0} 个超过 {1} MB 的大体积临时文件与旧安装包", _filteredJunkItems.Count, _config.JunkLargeFileThresholdMB);
             else
-                statusLine = string.Format("共汇总 {0} 项可清理目标（Windows 缓存 · 浏览器与开发缓存 · 软件孤儿残留 · 大体积文件）",
-                    _junkSummary != null ? _junkSummary.TotalCount : 0);
+                statusLine = string.Format("共汇总 {0} 项可清理目标（系统与浏览器缓存 · 孤儿目录 {1} · 注册表残留 {2} · 大体积文件）",
+                    _junkSummary != null ? _junkSummary.TotalCount : 0,
+                    _junkSummary != null ? _junkSummary.UselessFolderCount : 0,
+                    _junkSummary != null ? _junkSummary.RegistryJunkCount : 0);
 
             _heroCard.UpdateMetrics(
                 largeOnly ? "大体积可清理空间" : "可释放总空间",
@@ -1669,6 +1924,7 @@ namespace OmniUninstaller
             }
 
             bool largeOnly = (_currentPage == NavPage.LargeFiles);
+            _scopedJunkItems = new List<JunkItem>();
             _filteredJunkItems = new List<JunkItem>();
             foreach (JunkItem ji in _allJunkItems)
             {
@@ -1676,11 +1932,17 @@ namespace OmniUninstaller
                     continue;
                 if (terms.Length > 0 && !MatchesTerms(ji.GetSearchBlob(), terms))
                     continue;
+                _scopedJunkItems.Add(ji);
+                if (_showOnlyCheckedJunk && !ji.Checked)
+                    continue;
                 _filteredJunkItems.Add(ji);
             }
 
             if (_groupedJunkView.Visible)
+            {
                 _groupedJunkView.SetItems(_filteredJunkItems, largeOnly);
+                _btnJunkExpandToggle.Text = _groupedJunkView.AreAnyCollapsed() ? "展开全部" : "收起分组";
+            }
             UpdateHeroMetrics();
             UpdateJunkActionState();
             UpdateStatusStats();
@@ -1781,7 +2043,8 @@ namespace OmniUninstaller
             int checkedCount = 0;
             long totalScopeBytes = 0;
 
-            foreach (JunkItem ji in _filteredJunkItems)
+            List<JunkItem> scope = (_scopedJunkItems != null && _scopedJunkItems.Count > 0) ? _scopedJunkItems : _filteredJunkItems;
+            foreach (JunkItem ji in scope)
             {
                 if (_currentPage == NavPage.LargeFiles || !ji.ExcludeFromGrandTotal)
                     totalScopeBytes += ji.SizeBytes;
@@ -1793,30 +2056,75 @@ namespace OmniUninstaller
                 }
             }
 
+            if (_junkSelectionSeg != null &&
+                (_lastSegScopeCount != scope.Count || _lastSegCheckedCount != checkedCount || _lastSegShowChecked != _showOnlyCheckedJunk))
+            {
+                _lastSegScopeCount = scope.Count;
+                _lastSegCheckedCount = checkedCount;
+                _lastSegShowChecked = _showOnlyCheckedJunk;
+                _junkSelectionSeg.SetSegments(
+                    new string[]
+                    {
+                        string.Format("全部视图 ({0})", scope.Count),
+                        string.Format("仅看已选 ({0})", checkedCount)
+                    },
+                    _showOnlyCheckedJunk ? 1 : 0);
+            }
+            if (_btnJunkClearAll != null)
+                _btnJunkClearAll.Enabled = !_isBusyAction && checkedCount > 0;
+            if (_btnJunkSelectAll != null)
+                _btnJunkSelectAll.Enabled = !_isBusyAction && scope.Count > 0 && checkedCount < scope.Count;
+            if (_btnJunkSelectSafe != null)
+                _btnJunkSelectSafe.Enabled = !_isBusyAction && scope.Count > 0;
+
             _junkDetailPanel.SetSelection(sel, Math.Max(1L, totalScopeBytes), checkedBytes, checkedCount, _isBusyAction);
             UpdateStatusStats();
         }
 
         private void SelectOnlySafeJunk()
         {
-            foreach (JunkItem ji in _filteredJunkItems)
+            List<JunkItem> scope = _scopedJunkItems != null ? _scopedJunkItems : _filteredJunkItems;
+            foreach (JunkItem ji in scope)
                 ji.Checked = (ji.Risk == JunkRiskLevel.Safe);
-            _groupedJunkView.RefreshGroupStats();
-            UpdateJunkActionState();
+            if (_showOnlyCheckedJunk)
+                ApplyFilterAndBind();
+            else
+            {
+                _groupedJunkView.RefreshGroupStats();
+                UpdateJunkActionState();
+            }
         }
 
-        private void ToggleAllVisibleJunk()
+        private void SelectAllVisibleJunk()
         {
-            bool allChecked = true;
-            foreach (JunkItem ji in _filteredJunkItems)
+            List<JunkItem> scope = _scopedJunkItems != null ? _scopedJunkItems : _filteredJunkItems;
+            foreach (JunkItem ji in scope)
+                ji.Checked = true;
+            if (_showOnlyCheckedJunk)
+                ApplyFilterAndBind();
+            else
             {
-                if (!ji.Checked) { allChecked = false; break; }
+                _groupedJunkView.RefreshGroupStats();
+                UpdateJunkActionState();
             }
-            bool target = !allChecked;
-            foreach (JunkItem ji in _filteredJunkItems)
-                ji.Checked = target;
-            _groupedJunkView.RefreshGroupStats();
-            UpdateJunkActionState();
+        }
+
+        private void ClearAllVisibleJunk()
+        {
+            List<JunkItem> scope = _scopedJunkItems != null ? _scopedJunkItems : _filteredJunkItems;
+            foreach (JunkItem ji in scope)
+                ji.Checked = false;
+            if (_showOnlyCheckedJunk)
+            {
+                _showOnlyCheckedJunk = false;
+                ApplyFilterAndBind();
+            }
+            else
+            {
+                _groupedJunkView.RefreshGroupStats();
+                UpdateJunkActionState();
+            }
+            _statusBar.StatusText = "已取消全部勾选，请在左侧逐项确认后再执行清理";
         }
 
         private void RunHeroQuickClean()
@@ -1864,7 +2172,8 @@ namespace OmniUninstaller
 
             List<JunkItem> targets = new List<JunkItem>();
             long estBytes = 0;
-            foreach (JunkItem ji in _filteredJunkItems)
+            List<JunkItem> scope = (_scopedJunkItems != null && _scopedJunkItems.Count > 0) ? _scopedJunkItems : _filteredJunkItems;
+            foreach (JunkItem ji in scope)
             {
                 if (!ji.Checked) continue;
                 targets.Add(ji);
@@ -1884,9 +2193,12 @@ namespace OmniUninstaller
         private void ExecuteJunkCleanWithConfirm(List<JunkItem> targets, long estBytes, string dialogTitle)
         {
             int safeCount = 0;
+            int regCount = 0;
             List<string> cautionNames = new List<string>();
             foreach (JunkItem ji in targets)
             {
+                if (ji.IsRegistry)
+                    regCount++;
                 if (ji.Risk == JunkRiskLevel.Safe)
                     safeCount++;
                 else if (cautionNames.Count < 5)
@@ -1896,6 +2208,8 @@ namespace OmniUninstaller
             StringBuilder confirmMsg = new StringBuilder();
             confirmMsg.AppendLine(string.Format("即将清理已勾选的 {0} 个项目（预计释放 {1}）：", targets.Count, JunkItem.FormatBytes(estBytes)));
             confirmMsg.AppendLine(string.Format("· 安全可删缓存/空目录：{0} 项", safeCount));
+            if (regCount > 0)
+                confirmMsg.AppendLine(string.Format("· 注册表孤儿残留：{0} 项（清理前自动备份 .reg）", regCount));
             if (cautionNames.Count > 0)
             {
                 confirmMsg.AppendLine("\n包含需复核或高风险项目，请再次确认后再执行：");
@@ -1922,7 +2236,13 @@ namespace OmniUninstaller
 
             Thread t = new Thread(delegate()
             {
-                JunkCleanResult res = JunkCleaner.CleanItems(targets, true, hwnd);
+                JunkCleanResult res = JunkCleaner.CleanItems(targets, true, hwnd, delegate(int cur, int tot, string itemName)
+                {
+                    SafeUiInvoke(delegate
+                    {
+                        _statusBar.StatusText = string.Format("正在清理 ({0}/{1}): {2}", cur, tot, itemName);
+                    });
+                });
                 SafeUiInvoke(delegate
                 {
                     _isBusyAction = false;
@@ -2013,6 +2333,8 @@ namespace OmniUninstaller
             {
                 string msg;
                 bool ok = UninstallService.ExecuteNativeUninstall(item, silent, out msg);
+                // Scan leftovers in worker thread to keep UI responsive
+                List<LeftoverItem> leftovers = LeftoverScanner.ScanLeftovers(item);
                 SafeUiInvoke(delegate
                 {
                     _isBusyAction = false;
@@ -2021,7 +2343,6 @@ namespace OmniUninstaller
                     _statusBar.StatusText = msg;
                     _sidebar.RefreshDiskUsage();
 
-                    List<LeftoverItem> leftovers = LeftoverScanner.ScanLeftovers(item);
                     if (leftovers.Count > 0)
                     {
                         DialogResult scanAsk = MessageBox.Show(
@@ -2058,21 +2379,42 @@ namespace OmniUninstaller
             if (item == null || _isScanning || _isBusyAction)
                 return;
 
-            List<LeftoverItem> leftovers = LeftoverScanner.ScanLeftovers(item);
-            if (leftovers.Count == 0)
-            {
-                MessageBox.Show(this, "未检测到可安全清理的目录、快捷方式或卸载注册表项。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
+            _isBusyAction = true;
+            UpdateActionButtons(item);
+            UpdateScanButtonForMode();
+            _statusBar.IsBusy = true;
+            _statusBar.StatusText = "正在深度扫描残留目录与注册表痕迹: " + item.Name + " ...";
 
-            using (LeftoverCleanupForm dlg = new LeftoverCleanupForm(item, leftovers))
+            Thread t = new Thread(delegate()
             {
-                if (dlg.ShowDialog(this) == DialogResult.OK && dlg.DidCleanAny)
+                List<LeftoverItem> leftovers = LeftoverScanner.ScanLeftovers(item);
+                SafeUiInvoke(delegate
                 {
-                    _sidebar.RefreshDiskUsage();
-                    StartScanAsync();
-                }
-            }
+                    _isBusyAction = false;
+                    _statusBar.IsBusy = false;
+                    UpdateScanButtonForMode();
+                    UpdateActionButtons(GetSelectedSoftware());
+
+                    if (leftovers.Count == 0)
+                    {
+                        _statusBar.StatusText = "未检测到残留文件或注册表";
+                        MessageBox.Show(this, "未检测到可安全清理的目录、快捷方式或卸载注册表项。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        return;
+                    }
+
+                    _statusBar.StatusText = string.Format("检测到 {0} 项可清理残留痕迹", leftovers.Count);
+                    using (LeftoverCleanupForm dlg = new LeftoverCleanupForm(item, leftovers))
+                    {
+                        if (dlg.ShowDialog(this) == DialogResult.OK && dlg.DidCleanAny)
+                        {
+                            _sidebar.RefreshDiskUsage();
+                            StartScanAsync();
+                        }
+                    }
+                });
+            });
+            t.IsBackground = true;
+            t.Start();
         }
 
         private void OnInlineSettingsSaved(object sender, EventArgs e)
@@ -2088,6 +2430,13 @@ namespace OmniUninstaller
             JunkItem sel = _groupedJunkView.SelectedJunk;
             if (sel == null || sel.IsRecycleBin || string.IsNullOrEmpty(sel.Path))
                 return;
+            if (sel.IsRegistry)
+            {
+                string err;
+                if (!UninstallService.OpenRegistryKey(sel.Path, out err))
+                    MessageBox.Show(this, err, "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
             try
             {
                 if (Directory.Exists(sel.Path))
@@ -2162,6 +2511,8 @@ namespace OmniUninstaller
             sb.AppendLine("【占用空间】 " + it.GetFormattedSize());
             sb.AppendLine("【修改时间】 " + it.LastModified);
             sb.AppendLine("【完整路径】 " + it.Path);
+            if (!string.IsNullOrEmpty(it.RegistryValueName))
+                sb.AppendLine("【目标键值】 " + it.RegistryValueName);
             return sb.ToString();
         }
 

@@ -26,6 +26,30 @@ namespace OmniUninstaller
             "Users", "Program Files", "Program Files (x86)", "ProgramData", "boot", "EFI"
         };
 
+        private static readonly HashSet<string> ProtectedAppDataFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Microsoft", "Windows", "WindowsApps", "Packages", "ConnectedDevicesPlatform",
+            "CrashDumps", "D3DSCache", "Temp", "Low", "Publishers", "ElevatedDiagnostics",
+            "IsolatedStorage", "VirtualStore", "PeerDistRepub", "PlaceholderTileLogoFolder",
+            "Google", "Mozilla", "Apple", "Adobe", "NVIDIA", "NVIDIA Corporation", "AMD", "Intel",
+            "Realtek", "Qualcomm", "Logitech", "Razer", "Corsair", "Valve", "Steam",
+            "Programs", "npm", "npm-cache", "pip", "NuGet", "pnpm", "yarn", "Cargo", "rustup",
+            "JetBrains", "Python", "Oracle", "Java", "dotnet", "Git", "GitHub CLI",
+            "SquirrelTemp", "squirrel-temp", "IconCache.db", "Assembly", "Identities",
+            "RubbishT", "OmniUninstaller", "Tencent", "DingTalk", "Feishu", "Kingsoft", "WPS",
+            "Baidu", "Netease", "OpenAI", "Anthropic", "Claude", "Antigravity"
+        };
+
+        private static readonly HashSet<string> ProtectedRegistryVendors = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Microsoft", "Policies", "Classes", "RegisteredApplications", "Clients", "ODBC",
+            "AppDataLow", "Sysinternals", "Wine", "Google", "Mozilla", "Apple", "Adobe",
+            "NVIDIA Corporation", "NVIDIA", "AMD", "ATI Technologies", "Intel", "Realtek",
+            "Qualcomm", "Logitech", "Valve", "Steam", "Oracle", "JavaSoft", "Python",
+            "LLVM", "CMake", "Git", "JetBrains", "RubbishT", "OmniUninstaller",
+            "7-Zip", "WinRAR", "Tencent", "Kingsoft", "DirectX", "Khronos"
+        };
+
         private static readonly string[] SafeAppCacheSubdirs = new string[]
         {
             "Cache",
@@ -56,8 +80,34 @@ namespace OmniUninstaller
             if (config == null)
                 config = new ScanConfig();
 
-            if (progressCallback != null)
-                progressCallback("正在多核并发扫描 Windows 缓存、应用缓存与无用文件夹...");
+            if ((installedApps == null || installedApps.Count == 0) &&
+                (config.JunkScanEmptyAndOrphanFolders || config.JunkScanOrphanRegistry))
+            {
+                if (progressCallback != null)
+                    progressCallback("正在索引已安装软件清单以精准识别孤儿残留...");
+                long unusedMs;
+                installedApps = MasterScanner.ScanFastCore(config, null, out unusedMs);
+            }
+
+            List<string> installedRoots = null;
+            HashSet<string> installedTokens = null;
+            if (config.JunkScanEmptyAndOrphanFolders || config.JunkScanOrphanRegistry)
+            {
+                BuildInstalledFootprint(installedApps, out installedRoots, out installedTokens);
+            }
+
+            long lastNotifyMs = -1000;
+            Action<string> throttledNotify = delegate(string msg)
+            {
+                if (progressCallback == null) return;
+                long nowMs = sw.ElapsedMilliseconds;
+                if (nowMs - lastNotifyMs >= 90)
+                {
+                    lastNotifyMs = nowMs;
+                    progressCallback(msg);
+                }
+            };
+            throttledNotify("正在并发扫描系统缓存、应用缓存、孤儿目录与无效注册表...");
 
             Task<List<JunkItem>> tWin = Task<List<JunkItem>>.Factory.StartNew(delegate
             {
@@ -69,27 +119,39 @@ namespace OmniUninstaller
             });
             Task<List<JunkItem>> tFolders = Task<List<JunkItem>>.Factory.StartNew(delegate
             {
-                return ScanUselessAndOrphanFolders(config, installedApps);
+                return config.JunkScanEmptyAndOrphanFolders
+                    ? ScanUselessAndOrphanFolders(config, installedRoots, installedTokens)
+                    : new List<JunkItem>();
+            });
+            Task<List<JunkItem>> tReg = Task<List<JunkItem>>.Factory.StartNew(delegate
+            {
+                return config.JunkScanOrphanRegistry
+                    ? ScanOrphanRegistryJunk(config, installedTokens)
+                    : new List<JunkItem>();
             });
             Task<List<JunkItem>> tLarge = Task<List<JunkItem>>.Factory.StartNew(delegate
             {
                 return ScanLargeJunkFiles(config);
             });
 
-            Task.WaitAll(tWin, tApp, tFolders, tLarge);
+            Task.WaitAll(tWin, tApp, tFolders, tReg, tLarge);
+            throttledNotify("正在汇总与去重扫描结果...");
 
-            List<JunkItem> merged = new List<JunkItem>(tWin.Result.Count + tApp.Result.Count + tFolders.Result.Count + tLarge.Result.Count);
+            List<JunkItem> merged = new List<JunkItem>(
+                tWin.Result.Count + tApp.Result.Count + tFolders.Result.Count + tReg.Result.Count + tLarge.Result.Count);
             Dictionary<string, JunkItem> dedup = new Dictionary<string, JunkItem>(StringComparer.OrdinalIgnoreCase);
 
             MergeList(tWin.Result, dedup, merged, config.JunkWhitelist);
             MergeList(tApp.Result, dedup, merged, config.JunkWhitelist);
             MergeList(tFolders.Result, dedup, merged, config.JunkWhitelist);
+            MergeList(tReg.Result, dedup, merged, config.JunkWhitelist);
             MergeList(tLarge.Result, dedup, merged, config.JunkWhitelist);
 
             merged.Sort(delegate(JunkItem a, JunkItem b)
             {
                 int cmp = b.SizeBytes.CompareTo(a.SizeBytes);
                 if (cmp != 0) return cmp;
+                if (a.IsRegistry != b.IsRegistry) return a.IsRegistry ? 1 : -1;
                 return string.Compare(a.Name, b.Name, StringComparison.CurrentCultureIgnoreCase);
             });
 
@@ -103,9 +165,9 @@ namespace OmniUninstaller
             if (source == null) return;
             foreach (JunkItem it in source)
             {
-                if (!it.IsRecycleBin && PathHelper.IsWhitelisted(it.Path, whitelist))
+                if (!it.IsRecycleBin && !it.IsRegistry && PathHelper.IsWhitelisted(it.Path, whitelist))
                     continue;
-                if (it.AdditionalPaths != null && it.AdditionalPaths.Count > 0 && whitelist != null && whitelist.Count > 0)
+                if (!it.IsRegistry && it.AdditionalPaths != null && it.AdditionalPaths.Count > 0 && whitelist != null && whitelist.Count > 0)
                 {
                     for (int i = it.AdditionalPaths.Count - 1; i >= 0; i--)
                     {
@@ -113,7 +175,9 @@ namespace OmniUninstaller
                             it.AdditionalPaths.RemoveAt(i);
                     }
                 }
-                string key = (it.Path ?? "") + "|" + (it.FilePattern ?? "");
+                string key = it.IsRegistry
+                    ? ("REG|" + (it.Path ?? "") + "|" + (it.RegistryValueName ?? ""))
+                    : ((it.Path ?? "") + "|" + (it.FilePattern ?? ""));
                 if (dedup.ContainsKey(key))
                     continue;
                 if (string.IsNullOrEmpty(it.Id))
@@ -148,6 +212,9 @@ namespace OmniUninstaller
                         s.UselessFolderCount++;
                         s.UselessFolderBytes += it.SizeBytes;
                         break;
+                    case JunkCategory.RegistryJunk:
+                        s.RegistryJunkCount++;
+                        break;
                     case JunkCategory.LargeJunkStorage:
                         s.LargeStorageCount++;
                         s.LargeStorageBytes += it.SizeBytes;
@@ -155,6 +222,14 @@ namespace OmniUninstaller
                 }
             }
             return s;
+        }
+
+        private static ParallelOptions CreateBoundedIoOptions()
+        {
+            // Limit per-task I/O workers to avoid saturating NTFS MFT / disk queues when multiple scanners run concurrently
+            ParallelOptions opts = new ParallelOptions();
+            opts.MaxDegreeOfParallelism = Math.Max(2, Math.Min(4, Environment.ProcessorCount / 2));
+            return opts;
         }
 
         private class CacheTargetDef
@@ -359,8 +434,7 @@ namespace OmniUninstaller
                 });
             }
 
-            ParallelOptions opts = new ParallelOptions();
-            opts.MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount);
+            ParallelOptions opts = CreateBoundedIoOptions();
             Parallel.ForEach(targets, opts, delegate(CacheTargetDef def)
             {
                 string norm = PathHelper.NormalizePath(def.Path);
@@ -658,6 +732,13 @@ namespace OmniUninstaller
                 }
             }
 
+            HashSet<string> safeCacheNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string sn in SafeAppCacheSubdirs)
+            {
+                if (sn.IndexOf('\\') < 0)
+                    safeCacheNames.Add(sn);
+            }
+
             foreach (string parent in appDataParents)
             {
                 if (string.IsNullOrEmpty(parent) || !Directory.Exists(parent)) continue;
@@ -670,14 +751,47 @@ namespace OmniUninstaller
                             string.Equals(appFolder, "QQ", StringComparison.OrdinalIgnoreCase))
                             continue;
 
-                        foreach (string subName in SafeAppCacheSubdirs)
+                        // Enumerate immediate subdirs once per appDir instead of 16 individual Directory.Exists probes
+                        string[] subDirs;
+                        try { subDirs = Directory.GetDirectories(appDir); }
+                        catch { continue; }
+
+                        foreach (string subPath in subDirs)
                         {
-                            string cand = PathHelper.NormalizePath(Path.Combine(appDir, subName));
-                            if (Directory.Exists(cand) && !IsCoveredByExistingTargets(cand, existingTargetSet) && existingTargetSet.Add(cand))
+                            string subName = Path.GetFileName(subPath);
+                            string cand = "";
+                            string labelSub = subName;
+
+                            if (safeCacheNames.Contains(subName))
+                            {
+                                cand = PathHelper.NormalizePath(subPath);
+                            }
+                            else if (string.Equals(subName, "Service Worker", StringComparison.OrdinalIgnoreCase))
+                            {
+                                string swCache = Path.Combine(subPath, "CacheStorage");
+                                if (Directory.Exists(swCache))
+                                {
+                                    cand = PathHelper.NormalizePath(swCache);
+                                    labelSub = "Service Worker\\CacheStorage";
+                                }
+                            }
+                            else if (string.Equals(subName, "Crashpad", StringComparison.OrdinalIgnoreCase))
+                            {
+                                string crCache = Path.Combine(subPath, "reports");
+                                if (Directory.Exists(crCache))
+                                {
+                                    cand = PathHelper.NormalizePath(crCache);
+                                    labelSub = "Crashpad\\reports";
+                                }
+                            }
+
+                            if (!string.IsNullOrEmpty(cand) &&
+                                !IsCoveredByExistingTargets(cand, existingTargetSet) &&
+                                existingTargetSet.Add(cand))
                             {
                                 targets.Add(new CacheTargetDef
                                 {
-                                    Name = string.Format("{0} · {1}", appFolder, subName),
+                                    Name = string.Format("{0} · {1}", appFolder, labelSub),
                                     Path = cand,
                                     Description = string.Format("桌面应用“{0}”的界面缓存、编译缓存或运行日志目录", appFolder),
                                     Impact = "清理后仅重新生成界面/资源缓存，绝不删除账号登录态或个人配置数据。",
@@ -693,8 +807,7 @@ namespace OmniUninstaller
                 catch { }
             }
 
-            ParallelOptions opts = new ParallelOptions();
-            opts.MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount);
+            ParallelOptions opts = CreateBoundedIoOptions();
             Parallel.ForEach(targets, opts, delegate(CacheTargetDef def)
             {
                 List<string> dirsToMeasure = new List<string>();
@@ -1186,29 +1299,19 @@ namespace OmniUninstaller
             return "";
         }
 
-        private static List<JunkItem> ScanUselessAndOrphanFolders(ScanConfig config, List<SoftwareItem> installedApps)
+        private static List<JunkItem> ScanUselessAndOrphanFolders(
+            ScanConfig config,
+            List<string> installedRoots,
+            HashSet<string> installedTokens)
         {
             ConcurrentBag<JunkItem> bag = new ConcurrentBag<JunkItem>();
+            if (installedRoots == null) installedRoots = new List<string>();
+            if (installedTokens == null) installedTokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-            // Build active installed footprint lookup
-            List<string> installedRoots = new List<string>();
-            HashSet<string> installedTokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (installedApps != null)
-            {
-                foreach (SoftwareItem app in installedApps)
-                {
-                    if (!string.IsNullOrEmpty(app.InstallLocation))
-                    {
-                        string nl = PathHelper.NormalizePath(app.InstallLocation);
-                        if (!string.IsNullOrEmpty(nl) && !PathHelper.IsProtectedSystemDirectory(nl))
-                            installedRoots.Add(nl);
-                    }
-                    AddTokenWords(installedTokens, app.Name);
-                    AddTokenWords(installedTokens, app.Publisher);
-                }
-            }
+            // Track folder paths already covered by dedicated cache entries so we don't duplicate
+            HashSet<string> seenCand = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-            // 1. Inspect Software Install Roots for Empty / Orphaned leftover directories
+            // 1. Inspect Software Install Roots (Depth 1 & Vendor Depth 2) for Empty / Orphaned directories
             List<string> appContainerRoots = new List<string>();
             AddIfDirExists(appContainerRoots, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles));
             AddIfDirExists(appContainerRoots, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86));
@@ -1220,8 +1323,8 @@ namespace OmniUninstaller
                     AddIfDirExists(appContainerRoots, cf);
             }
 
-            List<string> appCandidates = new List<string>();
-            HashSet<string> seenCand = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            List<string> depth1Candidates = new List<string>();
+            List<string> vendorProbeDirs = new List<string>();
             foreach (string root in appContainerRoots)
             {
                 try
@@ -1230,26 +1333,36 @@ namespace OmniUninstaller
                     {
                         string norm = PathHelper.NormalizePath(sub);
                         string folderName = Path.GetFileName(norm);
-                        if (string.IsNullOrEmpty(folderName) || ProtectedAppFolders.Contains(folderName))
+                        if (string.IsNullOrEmpty(folderName))
                             continue;
                         if (folderName.StartsWith(".", StringComparison.Ordinal) || folderName.StartsWith("$", StringComparison.Ordinal))
                             continue;
+
+                        if (ProtectedAppFolders.Contains(folderName))
+                        {
+                            // Do not probe Windows/Intel/NVIDIA/MS OS vendor internals deeply,
+                            // except user-facing vendor containers inside ProgramData/Program Files if needed
+                            continue;
+                        }
+
                         if (seenCand.Add(norm))
-                            appCandidates.Add(norm);
+                            depth1Candidates.Add(norm);
                     }
                 }
                 catch { }
             }
 
             DateTime emptyGraceCutoffUtc = DateTime.UtcNow.AddHours(-24);
+            DateTime appDataOrphanAgeCutoffUtc = DateTime.UtcNow.AddDays(-3);
             bool needAdminPf = !LeftoverScanner.IsRunningAsAdmin();
             string pf64 = PathHelper.NormalizePath(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles));
             string pf86 = PathHelper.NormalizePath(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86));
             string pData = PathHelper.NormalizePath(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData));
 
-            ParallelOptions opts = new ParallelOptions();
-            opts.MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount);
-            Parallel.ForEach(appCandidates, opts, delegate(string dirPath)
+            ParallelOptions opts = CreateBoundedIoOptions();
+            object probeLock = new object();
+
+            Parallel.ForEach(depth1Candidates, opts, delegate(string dirPath)
             {
                 try
                 {
@@ -1261,64 +1374,180 @@ namespace OmniUninstaller
                     bool hadReparsePoint;
                     PathHelper.CalculateDirectoryStatsSafe(dirPath, 6000, out files, out subDirs, out bytes, out latestWrite, out hadAccessDenied, out hadReparsePoint);
 
-                    bool requiresAdmin = needAdminPf && (
-                        (!string.IsNullOrEmpty(pf64) && dirPath.StartsWith(pf64 + "\\", StringComparison.OrdinalIgnoreCase)) ||
-                        (!string.IsNullOrEmpty(pf86) && dirPath.StartsWith(pf86 + "\\", StringComparison.OrdinalIgnoreCase)) ||
-                        (!string.IsNullOrEmpty(pData) && dirPath.StartsWith(pData + "\\", StringComparison.OrdinalIgnoreCase)));
+                    bool requiresAdmin = IsSystemManagedProgramPath(dirPath, needAdminPf, pf64, pf86, pData);
 
-                    // Strictly Empty folder (never treat access-denied or reparse-point directories as empty!)
                     if (files == 0 && !hadAccessDenied && !hadReparsePoint)
                     {
                         DateTime createdUtc = Directory.GetCreationTimeUtc(dirPath);
                         if (createdUtc > emptyGraceCutoffUtc && latestWrite > emptyGraceCutoffUtc)
                             return;
 
-                        JunkItem ei = new JunkItem();
-                        ei.Name = "空软件目录: " + folderName;
-                        ei.Path = dirPath;
-                        ei.IsDirectory = true;
-                        ei.Category = JunkCategory.UselessFolders;
-                        ei.Risk = JunkRiskLevel.Safe;
-                        ei.SizeBytes = 0;
-                        ei.FileCount = 0;
-                        ei.LastModified = (latestWrite > DateTime.MinValue ? latestWrite : createdUtc).ToLocalTime().ToString("yyyy-MM-dd");
-                        ei.Description = "该目录及其所有子目录内没有任何有效文件（0 字节），疑似卸载后的空壳目录";
-                        ei.CleanImpact = "安全可删：纯空文件夹不含任何数据，清理后将移入回收站。";
-                        ei.Checked = true;
-                        ei.RequiresAdmin = requiresAdmin;
-                        bag.Add(ei);
+                        bag.Add(CreateEmptyFolderItem("空软件目录: " + folderName, dirPath,
+                            "该目录及其所有子目录内没有任何有效文件（0 字节），疑似卸载后的空壳目录",
+                            latestWrite, createdUtc, requiresAdmin));
                         return;
                     }
 
-                    // Check whether matched to an active installed app
                     if (IsMatchedToInstalledApp(dirPath, folderName, installedRoots, installedTokens))
-                        return;
-
-                    // If unmatched AND has no core .exe/.dll/.sys (only leftover logs, txt, uninst stubs, config/cache)
-                    if (!HasCoreBinaryInTopTwoLevels(dirPath))
                     {
-                        JunkItem oi = new JunkItem();
-                        oi.Name = "疑似已卸载软件残留文件夹: " + folderName;
-                        oi.Path = dirPath;
-                        oi.IsDirectory = true;
-                        oi.Category = JunkCategory.UselessFolders;
-                        oi.Risk = JunkRiskLevel.Review;
-                        oi.SizeBytes = bytes;
-                        oi.FileCount = files;
-                        oi.LastModified = latestWrite > DateTime.MinValue ? latestWrite.ToLocalTime().ToString("yyyy-MM-dd") : "-";
-                        oi.Description = string.Format("未匹配到当前已安装软件清单，且目录内仅含辅助/日志或碎片文件（共 {0} 个文件），可能为旧软件残留。", files);
-                        oi.CleanImpact = "建议核对后删除：非空目录默认未自动勾选，请核对路径确定无用后再勾选（用户目录将移入回收站）。";
-                        oi.Checked = false;
-                        oi.RequiresAdmin = requiresAdmin;
-                        bag.Add(oi);
+                        // Active vendor container (e.g. Bandisoft, Tencent, JetBrains) may hold uninstalled sibling sub-apps at depth 2
+                        if (subDirs > 0 && !hadReparsePoint && !IsLikelyCodecOrPluginContainer(folderName))
+                        {
+                            lock (probeLock)
+                                vendorProbeDirs.Add(dirPath);
+                        }
+                        return;
+                    }
+
+                    if (!HasRealAppBinaryInTopTwoLevels(dirPath) && !IsLikelyCodecOrPluginContainer(folderName))
+                    {
+                        bag.Add(CreateOrphanFolderItem("疑似已卸载软件残留目录: " + folderName, dirPath, bytes, files, latestWrite,
+                            string.Format("未匹配到当前已安装软件、自启项或快捷方式，且目录内无主程序执行文件（共 {0} 个残余文件）。", files),
+                            requiresAdmin));
                     }
                 }
                 catch { }
             });
 
-            // 2. Scan empty (0-file) directories inside User Downloads/Desktop & fixed drive top levels
+            // 1b. Depth-2 probe inside active vendor folders (e.g. Program Files\Vendor\UninstalledSubApp)
+            List<string> depth2Candidates = new List<string>();
+            foreach (string vdir in vendorProbeDirs)
+            {
+                try
+                {
+                    foreach (string sub in Directory.GetDirectories(vdir))
+                    {
+                        string norm = PathHelper.NormalizePath(sub);
+                        string subName = Path.GetFileName(norm);
+                        if (string.IsNullOrEmpty(subName) || ProtectedAppFolders.Contains(subName))
+                            continue;
+                        if (subName.StartsWith(".", StringComparison.Ordinal) || subName.StartsWith("$", StringComparison.Ordinal))
+                            continue;
+                        if (IsCommonAppSubfolderName(subName))
+                            continue;
+                        if (seenCand.Add(norm))
+                            depth2Candidates.Add(norm);
+                    }
+                }
+                catch { }
+            }
+
+            Parallel.ForEach(depth2Candidates, opts, delegate(string dirPath)
+            {
+                try
+                {
+                    string folderName = Path.GetFileName(dirPath);
+                    string parentName = Path.GetFileName(Path.GetDirectoryName(dirPath));
+                    int files, subDirs;
+                    long bytes;
+                    DateTime latestWrite;
+                    bool hadAccessDenied;
+                    bool hadReparsePoint;
+                    PathHelper.CalculateDirectoryStatsSafe(dirPath, 4000, out files, out subDirs, out bytes, out latestWrite, out hadAccessDenied, out hadReparsePoint);
+
+                    bool requiresAdmin = IsSystemManagedProgramPath(dirPath, needAdminPf, pf64, pf86, pData);
+
+                    if (files == 0 && !hadAccessDenied && !hadReparsePoint)
+                    {
+                        DateTime createdUtc = Directory.GetCreationTimeUtc(dirPath);
+                        if (createdUtc > emptyGraceCutoffUtc && latestWrite > emptyGraceCutoffUtc)
+                            return;
+
+                        bag.Add(CreateEmptyFolderItem("空厂商子目录: " + parentName + "\\" + folderName, dirPath,
+                            "位于厂商目录下的空子目录（0 字节），疑似子产品卸载后残留空壳",
+                            latestWrite, createdUtc, requiresAdmin));
+                        return;
+                    }
+
+                    if (IsMatchedToInstalledApp(dirPath, folderName, installedRoots, installedTokens))
+                        return;
+
+                    // Inside vendor folder, only flag if parent name alone isn't the sole matched app without sibling binaries
+                    if (!HasRealAppBinaryInTopTwoLevels(dirPath) && !IsLikelyCodecOrPluginContainer(folderName))
+                    {
+                        bag.Add(CreateOrphanFolderItem("厂商子目录卸载残留: " + parentName + "\\" + folderName, dirPath, bytes, files, latestWrite,
+                            string.Format("厂商目录下未关联到已安装软件的独立子目录，且不含主程序 .exe（共 {0} 个文件）。", files),
+                            requiresAdmin));
+                    }
+                }
+                catch { }
+            });
+
+            // 2. AppData (Roaming / Local / LocalLow) Orphan & Empty Software Folders
+            string userProf = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            List<string> appDataRoots = new List<string>();
+            AddIfDirExists(appDataRoots, Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
+            AddIfDirExists(appDataRoots, Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+            AddIfDirExists(appDataRoots, Path.Combine(userProf, "AppData\\LocalLow"));
+
+            List<string> appDataTargets = new List<string>();
+            foreach (string adRoot in appDataRoots)
+            {
+                try
+                {
+                    foreach (string sub in Directory.GetDirectories(adRoot))
+                    {
+                        string norm = PathHelper.NormalizePath(sub);
+                        string name = Path.GetFileName(norm);
+                        if (string.IsNullOrEmpty(name) ||
+                            ProtectedAppFolders.Contains(name) ||
+                            ProtectedAppDataFolders.Contains(name) ||
+                            seenCand.Contains(norm))
+                            continue;
+                        if (name.StartsWith(".", StringComparison.Ordinal) || name.StartsWith("$", StringComparison.Ordinal) || name.StartsWith("{", StringComparison.Ordinal))
+                            continue;
+                        if (seenCand.Add(norm))
+                            appDataTargets.Add(norm);
+                    }
+                }
+                catch { }
+            }
+
+            Parallel.ForEach(appDataTargets, opts, delegate(string dirPath)
+            {
+                try
+                {
+                    string folderName = Path.GetFileName(dirPath);
+                    int files, subDirs;
+                    long bytes;
+                    DateTime latestWrite;
+                    bool hadAccessDenied;
+                    bool hadReparsePoint;
+                    PathHelper.CalculateDirectoryStatsSafe(dirPath, 4000, out files, out subDirs, out bytes, out latestWrite, out hadAccessDenied, out hadReparsePoint);
+
+                    if (files == 0 && !hadAccessDenied && !hadReparsePoint)
+                    {
+                        DateTime createdUtc = Directory.GetCreationTimeUtc(dirPath);
+                        if (createdUtc > emptyGraceCutoffUtc && latestWrite > emptyGraceCutoffUtc)
+                            return;
+
+                        bag.Add(CreateEmptyFolderItem("空应用数据目录: " + folderName, dirPath,
+                            "AppData 中不含任何有效文件的空目录，疑似已卸载软件遗留壳目录",
+                            latestWrite, createdUtc, false));
+                        return;
+                    }
+
+                    if (hadAccessDenied || hadReparsePoint || bytes < 4096)
+                        return;
+
+                    // Only treat non-empty AppData directory as orphan if untouched for >= 3 days and unmatched anywhere
+                    if (latestWrite > appDataOrphanAgeCutoffUtc)
+                        return;
+                    if (IsMatchedToInstalledApp(dirPath, folderName, installedRoots, installedTokens))
+                        return;
+                    if (HasRealAppBinaryInTopTwoLevels(dirPath) || IsLikelyCodecOrPluginContainer(folderName))
+                        return;
+
+                    bag.Add(CreateOrphanFolderItem("AppData 疑似已卸载软件残留: " + folderName, dirPath, bytes, files, latestWrite,
+                        string.Format("位于 AppData 目录且超 3 天未改动，未匹配到当前已安装软件、商店应用或运行进程（共 {0} 个文件）。", files),
+                        false));
+                }
+                catch { }
+            });
+
+            // 3. Scan empty (0-file) directories inside User Downloads/Desktop & fixed drive top levels
             List<string> emptyCheckRoots = new List<string>();
-            AddIfDirExists(emptyCheckRoots, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads"));
+            AddIfDirExists(emptyCheckRoots, Path.Combine(userProf, "Downloads"));
             AddIfDirExists(emptyCheckRoots, Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory));
             try
             {
@@ -1370,24 +1599,529 @@ namespace OmniUninstaller
                         return;
 
                     string folderName = Path.GetFileName(dirPath);
-                    JunkItem item = new JunkItem();
-                    item.Name = "闲置空文件夹: " + folderName;
-                    item.Path = dirPath;
-                    item.IsDirectory = true;
-                    item.Category = JunkCategory.UselessFolders;
-                    item.Risk = JunkRiskLevel.Safe;
-                    item.SizeBytes = 0;
-                    item.FileCount = 0;
-                    item.LastModified = (latestWrite > DateTime.MinValue ? latestWrite : createdUtc).ToLocalTime().ToString("yyyy-MM-dd");
-                    item.Description = "未包含任何文件的长期闲置空目录";
-                    item.CleanImpact = "安全可删：空文件夹不含任何数据，清理时将移入回收站。";
-                    item.Checked = true;
-                    bag.Add(item);
+                    bag.Add(CreateEmptyFolderItem("闲置空文件夹: " + folderName, dirPath,
+                        "未包含任何文件的长期闲置空目录", latestWrite, createdUtc, false));
                 }
                 catch { }
             });
 
             return new List<JunkItem>(bag);
+        }
+
+        private static bool IsSystemManagedProgramPath(string dirPath, bool needAdminPf, string pf64, string pf86, string pData)
+        {
+            return needAdminPf && (
+                (!string.IsNullOrEmpty(pf64) && dirPath.StartsWith(pf64 + "\\", StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrEmpty(pf86) && dirPath.StartsWith(pf86 + "\\", StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrEmpty(pData) && dirPath.StartsWith(pData + "\\", StringComparison.OrdinalIgnoreCase)));
+        }
+
+        private static JunkItem CreateEmptyFolderItem(string name, string path, string desc, DateTime latestWrite, DateTime createdUtc, bool requiresAdmin)
+        {
+            return new JunkItem
+            {
+                Name = name,
+                Path = path,
+                IsDirectory = true,
+                Category = JunkCategory.UselessFolders,
+                Risk = JunkRiskLevel.Safe,
+                SizeBytes = 0,
+                FileCount = 0,
+                LastModified = (latestWrite > DateTime.MinValue ? latestWrite : createdUtc).ToLocalTime().ToString("yyyy-MM-dd"),
+                Description = desc,
+                CleanImpact = "安全可删：纯空文件夹不含任何数据，清理后将移入回收站。",
+                Checked = true,
+                RequiresAdmin = requiresAdmin
+            };
+        }
+
+        private static JunkItem CreateOrphanFolderItem(string name, string path, long bytes, int files, DateTime latestWrite, string desc, bool requiresAdmin)
+        {
+            return new JunkItem
+            {
+                Name = name,
+                Path = path,
+                IsDirectory = true,
+                Category = JunkCategory.UselessFolders,
+                Risk = JunkRiskLevel.Review,
+                SizeBytes = bytes,
+                FileCount = files,
+                LastModified = latestWrite > DateTime.MinValue ? latestWrite.ToLocalTime().ToString("yyyy-MM-dd") : "-",
+                Description = desc,
+                CleanImpact = "建议核对后删除：非空目录默认未自动勾选，请核对路径确定无用后再勾选（将移入回收站）。",
+                Checked = false,
+                RequiresAdmin = requiresAdmin
+            };
+        }
+
+        private static List<JunkItem> ScanOrphanRegistryJunk(ScanConfig config, HashSet<string> installedTokens)
+        {
+            List<JunkItem> result = new List<JunkItem>();
+            HashSet<string> readyFixedDrives = GetReadyFixedDrivePrefixes();
+            string winDir = PathHelper.NormalizePath(Environment.GetFolderPath(Environment.SpecialFolder.Windows));
+
+            if (installedTokens == null)
+                installedTokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            // 1. Broken Uninstall Registry Entries
+            ScanBrokenUninstallKeys(RegistryHive.LocalMachine, RegistryView.Registry64, @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", "HKEY_LOCAL_MACHINE", false, readyFixedDrives, winDir, result);
+            if (Environment.Is64BitOperatingSystem)
+                ScanBrokenUninstallKeys(RegistryHive.LocalMachine, RegistryView.Registry32, @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", "HKEY_LOCAL_MACHINE", true, readyFixedDrives, winDir, result);
+            ScanBrokenUninstallKeys(RegistryHive.CurrentUser, RegistryView.Registry64, @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", "HKEY_CURRENT_USER", false, readyFixedDrives, winDir, result);
+
+            // 2. Broken App Paths Entries
+            ScanBrokenAppPaths(RegistryHive.LocalMachine, RegistryView.Registry64, @"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths", "HKEY_LOCAL_MACHINE", false, readyFixedDrives, winDir, result);
+            if (Environment.Is64BitOperatingSystem)
+                ScanBrokenAppPaths(RegistryHive.LocalMachine, RegistryView.Registry32, @"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths", "HKEY_LOCAL_MACHINE", true, readyFixedDrives, winDir, result);
+            ScanBrokenAppPaths(RegistryHive.CurrentUser, RegistryView.Registry64, @"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths", "HKEY_CURRENT_USER", false, readyFixedDrives, winDir, result);
+
+            // 3. Broken Run Startup Entries
+            ScanBrokenRunEntries(RegistryHive.CurrentUser, RegistryView.Registry64, @"Software\Microsoft\Windows\CurrentVersion\Run", "HKEY_CURRENT_USER", false, readyFixedDrives, winDir, result);
+            ScanBrokenRunEntries(RegistryHive.LocalMachine, RegistryView.Registry64, @"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", "HKEY_LOCAL_MACHINE", false, readyFixedDrives, winDir, result);
+            if (Environment.Is64BitOperatingSystem)
+                ScanBrokenRunEntries(RegistryHive.LocalMachine, RegistryView.Registry32, @"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", "HKEY_LOCAL_MACHINE", true, readyFixedDrives, winDir, result);
+
+            // 4. Orphan HKCU\Software\<App> Keys backed by missing local file/install path evidence
+            ScanOrphanSoftwareRegistryKeys(installedTokens, readyFixedDrives, winDir, result);
+
+            // 5. Dead Explorer MuiCache & Compatibility Assistant Store Entries (grouped per key)
+            ScanConsolidatedDeadExeHistoryKey(
+                @"Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache",
+                "Windows MUI 缓存无效程序记录",
+                "缓存中记录的部分历史程序主文件已被删除或卸载，可安全清除冗余键值。",
+                readyFixedDrives, winDir, result);
+            ScanConsolidatedDeadExeHistoryKey(
+                @"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Compatibility Assistant\Store",
+                "程序兼容性助手已删除程序记录",
+                "Windows 兼容性助手缓存中指向已卸载程序的无效路径记录，清理前会自动备份 .reg。",
+                readyFixedDrives, winDir, result);
+
+            return result;
+        }
+
+        private static void ScanBrokenUninstallKeys(
+            RegistryHive hive,
+            RegistryView view,
+            string subKeyPath,
+            string hiveName,
+            bool isWow32,
+            HashSet<string> readyDrives,
+            string winDir,
+            List<JunkItem> result)
+        {
+            bool needAdmin = (hive == RegistryHive.LocalMachine) && !LeftoverScanner.IsRunningAsAdmin();
+            try
+            {
+                using (RegistryKey baseKey = RegistryKey.OpenBaseKey(hive, view))
+                using (RegistryKey uninstall = baseKey.OpenSubKey(subKeyPath, false))
+                {
+                    if (uninstall == null) return;
+                    foreach (string subName in uninstall.GetSubKeyNames())
+                    {
+                        try
+                        {
+                            using (RegistryKey sub = uninstall.OpenSubKey(subName, false))
+                            {
+                                if (sub == null) continue;
+                                object scObj = sub.GetValue("SystemComponent");
+                                if (scObj != null && Convert.ToInt32(scObj) == 1)
+                                    continue;
+                                if (sub.GetValue("ParentKeyName") != null || sub.GetValue("ParentDisplayName") != null)
+                                    continue;
+
+                                string displayName = (sub.GetValue("DisplayName") as string ?? "").Trim();
+                                if (string.IsNullOrEmpty(displayName))
+                                    continue;
+
+                                string installLoc = (sub.GetValue("InstallLocation") as string ?? "").Trim();
+                                string uninstallStr = (sub.GetValue("UninstallString") as string ?? "").Trim();
+                                string quietStr = (sub.GetValue("QuietUninstallString") as string ?? "").Trim();
+                                string iconStr = (sub.GetValue("DisplayIcon") as string ?? "").Trim();
+
+                                string cmd = !string.IsNullOrEmpty(uninstallStr) ? uninstallStr : quietStr;
+                                if (cmd.StartsWith("steam://", StringComparison.OrdinalIgnoreCase) ||
+                                    cmd.StartsWith("ms-windows-store:", StringComparison.OrdinalIgnoreCase))
+                                    continue;
+
+                                List<string> concretePaths = new List<string>();
+                                string pLoc = PathHelper.ExtractExplicitLocalPath(installLoc);
+                                string pCmd = PathHelper.ExtractExplicitLocalPath(cmd);
+                                string pIcon = PathHelper.ExtractExplicitLocalPath(iconStr);
+
+                                if (!string.IsNullOrEmpty(pLoc) && IsTrackableLocalPath(pLoc, readyDrives, winDir))
+                                    concretePaths.Add(pLoc);
+                                if (!string.IsNullOrEmpty(pCmd) && !PathHelper.IsGenericSystemLauncher(pCmd) && IsTrackableLocalPath(pCmd, readyDrives, winDir))
+                                    concretePaths.Add(pCmd);
+                                if (!string.IsNullOrEmpty(pIcon) && !PathHelper.IsGenericSystemLauncher(pIcon) && IsTrackableLocalPath(pIcon, readyDrives, winDir))
+                                    concretePaths.Add(pIcon);
+
+                                if (concretePaths.Count == 0)
+                                    continue;
+
+                                bool anyExists = false;
+                                foreach (string cp in concretePaths)
+                                {
+                                    if (File.Exists(cp) || Directory.Exists(cp))
+                                    {
+                                        anyExists = true;
+                                        break;
+                                    }
+                                }
+                                if (anyExists)
+                                    continue;
+
+                                string physSub = isWow32
+                                    ? subKeyPath.Replace(@"SOFTWARE\", @"SOFTWARE\WOW6432Node\")
+                                    : subKeyPath;
+                                string fullReg = hiveName + "\\" + physSub + "\\" + subName;
+
+                                result.Add(new JunkItem
+                                {
+                                    Name = "失效卸载注册表项: " + displayName,
+                                    Path = fullReg,
+                                    IsRegistry = true,
+                                    Category = JunkCategory.RegistryJunk,
+                                    Risk = JunkRiskLevel.Review,
+                                    SizeBytes = 0,
+                                    FileCount = 1,
+                                    LastModified = "-",
+                                    Description = "软件程序文件或卸载器均已不在磁盘（失效路径: " + concretePaths[0] + "），属于卸载残留项。",
+                                    CleanImpact = "建议核对后删除：清理前会自动备份 .reg 文件，移除系统“已安装应用”中的死链残余。",
+                                    Checked = false,
+                                    RequiresAdmin = needAdmin
+                                });
+                            }
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static void ScanBrokenAppPaths(
+            RegistryHive hive,
+            RegistryView view,
+            string subKeyPath,
+            string hiveName,
+            bool isWow32,
+            HashSet<string> readyDrives,
+            string winDir,
+            List<JunkItem> result)
+        {
+            bool needAdmin = (hive == RegistryHive.LocalMachine) && !LeftoverScanner.IsRunningAsAdmin();
+            try
+            {
+                using (RegistryKey baseKey = RegistryKey.OpenBaseKey(hive, view))
+                using (RegistryKey appPaths = baseKey.OpenSubKey(subKeyPath, false))
+                {
+                    if (appPaths == null) return;
+                    foreach (string subName in appPaths.GetSubKeyNames())
+                    {
+                        if (!subName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || PathHelper.IsGenericSystemLauncher(subName))
+                            continue;
+                        try
+                        {
+                            using (RegistryKey sub = appPaths.OpenSubKey(subName, false))
+                            {
+                                if (sub == null) continue;
+                                string defVal = (sub.GetValue("") as string ?? "").Trim();
+                                string exePath = PathHelper.ExtractExplicitLocalPath(defVal);
+                                if (string.IsNullOrEmpty(exePath) || !IsTrackableLocalPath(exePath, readyDrives, winDir))
+                                    continue;
+                                if (File.Exists(exePath))
+                                    continue;
+
+                                string physSub = isWow32
+                                    ? subKeyPath.Replace(@"SOFTWARE\", @"SOFTWARE\WOW6432Node\")
+                                    : subKeyPath;
+                                string fullReg = hiveName + "\\" + physSub + "\\" + subName;
+
+                                result.Add(new JunkItem
+                                {
+                                    Name = "失效 App Paths 注册项: " + subName,
+                                    Path = fullReg,
+                                    IsRegistry = true,
+                                    Category = JunkCategory.RegistryJunk,
+                                    Risk = JunkRiskLevel.Safe,
+                                    SizeBytes = 0,
+                                    FileCount = 1,
+                                    LastModified = "-",
+                                    Description = "App Paths 指向的主程序文件已不存在（原路径: " + exePath + "）。",
+                                    CleanImpact = "安全可删：程序文件已不在磁盘，清理死链注册表前会自动导出 .reg 备份。",
+                                    Checked = true,
+                                    RequiresAdmin = needAdmin
+                                });
+                            }
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static void ScanBrokenRunEntries(
+            RegistryHive hive,
+            RegistryView view,
+            string subKeyPath,
+            string hiveName,
+            bool isWow32,
+            HashSet<string> readyDrives,
+            string winDir,
+            List<JunkItem> result)
+        {
+            bool needAdmin = (hive == RegistryHive.LocalMachine) && !LeftoverScanner.IsRunningAsAdmin();
+            try
+            {
+                using (RegistryKey baseKey = RegistryKey.OpenBaseKey(hive, view))
+                using (RegistryKey runKey = baseKey.OpenSubKey(subKeyPath, false))
+                {
+                    if (runKey == null) return;
+                    string physSub = isWow32
+                        ? subKeyPath.Replace(@"SOFTWARE\", @"SOFTWARE\WOW6432Node\")
+                        : subKeyPath;
+                    string fullReg = hiveName + "\\" + physSub;
+
+                    foreach (string valName in runKey.GetValueNames())
+                    {
+                        if (string.IsNullOrEmpty(valName)) continue;
+                        string raw = (runKey.GetValue(valName) as string ?? "").Trim();
+                        string exePath = PathHelper.ExtractExplicitLocalPath(raw);
+                        if (string.IsNullOrEmpty(exePath) ||
+                            PathHelper.IsGenericSystemLauncher(exePath) ||
+                            !IsTrackableLocalPath(exePath, readyDrives, winDir))
+                            continue;
+                        if (File.Exists(exePath))
+                            continue;
+
+                        result.Add(new JunkItem
+                        {
+                            Name = "失效开机自启动残留: " + valName,
+                            Path = fullReg,
+                            RegistryValueName = valName,
+                            IsRegistry = true,
+                            Category = JunkCategory.RegistryJunk,
+                            Risk = JunkRiskLevel.Review,
+                            SizeBytes = 0,
+                            FileCount = 1,
+                            LastModified = "-",
+                            Description = "开机自启动键值指向的启动程序已不存在（原路径: " + exePath + "）。",
+                            CleanImpact = "建议核对后删除：仅清除该条无效键值，不会删除同一启动项下的其他程序，清理前自动备份 .reg。",
+                            Checked = false,
+                            RequiresAdmin = needAdmin
+                        });
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static void ScanOrphanSoftwareRegistryKeys(
+            HashSet<string> installedTokens,
+            HashSet<string> readyDrives,
+            string winDir,
+            List<JunkItem> result)
+        {
+            try
+            {
+                using (RegistryKey hkcu = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64))
+                using (RegistryKey sw = hkcu.OpenSubKey("Software", false))
+                {
+                    if (sw == null) return;
+                    foreach (string subName in sw.GetSubKeyNames())
+                    {
+                        if (string.IsNullOrEmpty(subName) || subName.Length < 4)
+                            continue;
+                        if (ProtectedAppFolders.Contains(subName) || ProtectedRegistryVendors.Contains(subName))
+                            continue;
+                        if (IsTokenMatchedName(subName, installedTokens))
+                            continue;
+
+                        try
+                        {
+                            using (RegistryKey sub = sw.OpenSubKey(subName, false))
+                            {
+                                if (sub == null) continue;
+                                int pathRefs = 0;
+                                int existingRefs = 0;
+                                string sampleMissing = "";
+                                InspectKeyForLocalPathRefs(sub, 0, readyDrives, winDir, ref pathRefs, ref existingRefs, ref sampleMissing);
+
+                                if (pathRefs >= 1 && existingRefs == 0)
+                                {
+                                    result.Add(new JunkItem
+                                    {
+                                        Name = "软件孤儿配置注册表: " + subName,
+                                        Path = "HKEY_CURRENT_USER\\Software\\" + subName,
+                                        IsRegistry = true,
+                                        Category = JunkCategory.RegistryJunk,
+                                        Risk = JunkRiskLevel.Review,
+                                        SizeBytes = 0,
+                                        FileCount = 1,
+                                        LastModified = "-",
+                                        Description = "该软件注册表键未匹配到已安装软件，且内含的本地程序路径已失效（如: " + sampleMissing + "）。",
+                                        CleanImpact = "建议核对后删除：清理前会自动备份 .reg，如确认不再使用此旧软件可勾选清除。",
+                                        Checked = false,
+                                        RequiresAdmin = false
+                                    });
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static void InspectKeyForLocalPathRefs(
+            RegistryKey key,
+            int depth,
+            HashSet<string> readyDrives,
+            string winDir,
+            ref int pathRefs,
+            ref int existingRefs,
+            ref string sampleMissing)
+        {
+            if (key == null || depth > 1)
+                return;
+
+            foreach (string vn in key.GetValueNames())
+            {
+                object valObj = key.GetValue(vn);
+                string s = valObj as string;
+                if (string.IsNullOrWhiteSpace(s))
+                    continue;
+                string p = PathHelper.ExtractExplicitLocalPath(s);
+                if (string.IsNullOrEmpty(p) || !IsTrackableLocalPath(p, readyDrives, winDir))
+                    continue;
+                // Only treat exe paths or paths under Program Files / AppData / Install roots as strong install evidence
+                if (!p.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) &&
+                    p.IndexOf("\\Program Files", StringComparison.OrdinalIgnoreCase) < 0 &&
+                    p.IndexOf("\\AppData\\", StringComparison.OrdinalIgnoreCase) < 0)
+                    continue;
+
+                pathRefs++;
+                if (File.Exists(p) || Directory.Exists(p))
+                    existingRefs++;
+                else if (string.IsNullOrEmpty(sampleMissing))
+                    sampleMissing = p;
+            }
+
+            if (depth == 0)
+            {
+                string[] children = key.GetSubKeyNames();
+                int limit = Math.Min(12, children.Length);
+                for (int i = 0; i < limit; i++)
+                {
+                    try
+                    {
+                        using (RegistryKey ck = key.OpenSubKey(children[i], false))
+                        {
+                            InspectKeyForLocalPathRefs(ck, 1, readyDrives, winDir, ref pathRefs, ref existingRefs, ref sampleMissing);
+                            if (existingRefs > 0)
+                                return;
+                        }
+                    }
+                    catch { }
+                }
+            }
+        }
+
+        private static void ScanConsolidatedDeadExeHistoryKey(
+            string subKeyPath,
+            string titlePrefix,
+            string desc,
+            HashSet<string> readyDrives,
+            string winDir,
+            List<JunkItem> result)
+        {
+            try
+            {
+                using (RegistryKey hkcu = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64))
+                using (RegistryKey k = hkcu.OpenSubKey(subKeyPath, false))
+                {
+                    if (k == null) return;
+                    List<string> deadValueNames = new List<string>();
+                    string sampleMissing = "";
+
+                    foreach (string valName in k.GetValueNames())
+                    {
+                        if (string.IsNullOrEmpty(valName)) continue;
+                        int exeIdx = valName.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
+                        if (exeIdx <= 3) continue;
+                        string exePath = PathHelper.NormalizePath(valName.Substring(0, exeIdx + 4));
+                        if (!IsTrackableLocalPath(exePath, readyDrives, winDir))
+                            continue;
+                        if (File.Exists(exePath))
+                            continue;
+
+                        deadValueNames.Add(valName);
+                        if (string.IsNullOrEmpty(sampleMissing))
+                            sampleMissing = exePath;
+                        if (deadValueNames.Count >= 500)
+                            break;
+                    }
+
+                    if (deadValueNames.Count > 0)
+                    {
+                        JunkItem ji = new JunkItem();
+                        ji.Name = string.Format("{0} ({1} 条)", titlePrefix, deadValueNames.Count);
+                        ji.Path = "HKEY_CURRENT_USER\\" + subKeyPath;
+                        ji.RegistryValueName = deadValueNames[0];
+                        for (int i = 1; i < deadValueNames.Count; i++)
+                            ji.AdditionalPaths.Add(deadValueNames[i]);
+                        ji.IsRegistry = true;
+                        ji.Category = JunkCategory.RegistryJunk;
+                        ji.Risk = JunkRiskLevel.Safe;
+                        ji.SizeBytes = 0;
+                        ji.FileCount = deadValueNames.Count;
+                        ji.LastModified = "-";
+                        ji.Description = desc + (string.IsNullOrEmpty(sampleMissing) ? "" : (" 示例失效路径: " + sampleMissing));
+                        ji.CleanImpact = "安全可删：仅移除失效程序的缓存键值名称，删除前自动备份 .reg。";
+                        ji.Checked = true;
+                        ji.RequiresAdmin = false;
+                        result.Add(ji);
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static HashSet<string> GetReadyFixedDrivePrefixes()
+        {
+            HashSet<string> set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                foreach (DriveInfo di in DriveInfo.GetDrives())
+                {
+                    if (di.DriveType == DriveType.Fixed && di.IsReady)
+                    {
+                        string root = di.RootDirectory.FullName;
+                        if (root.Length >= 2 && root[1] == ':')
+                            set.Add(root.Substring(0, 2));
+                    }
+                }
+            }
+            catch { }
+            return set;
+        }
+
+        private static bool IsTrackableLocalPath(string normPath, HashSet<string> readyDrives, string winDir)
+        {
+            if (!PathHelper.IsConcreteDrivePath(normPath))
+                return false;
+            string drive = normPath.Substring(0, 2);
+            if (!readyDrives.Contains(drive))
+                return false;
+            if (!string.IsNullOrEmpty(winDir) &&
+                (string.Equals(normPath, winDir, StringComparison.OrdinalIgnoreCase) ||
+                 normPath.StartsWith(winDir + "\\", StringComparison.OrdinalIgnoreCase)))
+                return false;
+            if (PathHelper.IsProtectedSystemDirectory(normPath))
+                return false;
+            return true;
         }
 
         private static List<JunkItem> ScanLargeJunkFiles(ScanConfig config)
@@ -1425,8 +2159,7 @@ namespace OmniUninstaller
             HashSet<string> seenFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             object lockObj = new object();
 
-            ParallelOptions opts = new ParallelOptions();
-            opts.MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount);
+            ParallelOptions opts = CreateBoundedIoOptions();
             Parallel.ForEach(searchRoots, opts, delegate(string root)
             {
                 bool isDownloadsOrDesktop = PathHelper.IsSharedLandingDirectory(root);
@@ -1454,83 +2187,82 @@ namespace OmniUninstaller
             object lockObj,
             ConcurrentBag<JunkItem> bag)
         {
-            if (depth > maxDepth || string.IsNullOrEmpty(dir) || PathHelper.IsReparsePoint(dir))
+            if (depth > maxDepth || string.IsNullOrEmpty(dir))
                 return;
 
-            try
+            List<PathHelper.FastFileEntry> entries;
+            List<string> subDirs;
+            bool isReparse;
+            if (!PathHelper.EnumerateImmediateEntriesFast(dir, out entries, out subDirs, out isReparse) || isReparse)
+                return;
+
+            for (int i = 0; i < entries.Count; i++)
             {
-                foreach (string f in Directory.GetFiles(dir))
+                PathHelper.FastFileEntry fe = entries[i];
+                if (fe.SizeBytes < thresholdBytes)
+                    continue;
+
+                string fn = fe.Name;
+                string ext = Path.GetExtension(fn).ToLowerInvariant();
+                bool isJunkExt = ext == ".tmp" || ext == ".temp" || ext == ".dmp" || ext == ".mdmp" ||
+                                 ext == ".hdmp" || ext == ".log" || ext == ".etl" || ext == ".bak" ||
+                                 ext == ".old" || ext == ".chk";
+                bool isInstallerExt = ext == ".msi" || ext == ".msu" || ext == ".cab" || ext == ".iso" ||
+                    (ext == ".exe" && (
+                        fn.IndexOf("setup", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        fn.IndexOf("install", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        fn.IndexOf("update", StringComparison.OrdinalIgnoreCase) >= 0));
+
+                if (!isJunkExt && !(isDownloadsOrDesktop && isInstallerExt) && !isTempOrDump)
+                    continue;
+
+                lock (lockObj)
                 {
-                    try
-                    {
-                        string ext = Path.GetExtension(f).ToLowerInvariant();
-                        string fn = Path.GetFileName(f);
-                        bool isJunkExt = ext == ".tmp" || ext == ".temp" || ext == ".dmp" || ext == ".mdmp" ||
-                                         ext == ".hdmp" || ext == ".log" || ext == ".etl" || ext == ".bak" ||
-                                         ext == ".old" || ext == ".chk";
-                        bool isInstallerExt = ext == ".msi" || ext == ".msu" || ext == ".cab" || ext == ".iso" ||
-                            (ext == ".exe" && (
-                                fn.IndexOf("setup", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                fn.IndexOf("install", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                fn.IndexOf("update", StringComparison.OrdinalIgnoreCase) >= 0));
-
-                        if (!isJunkExt && !(isDownloadsOrDesktop && isInstallerExt) && !isTempOrDump)
-                            continue;
-
-                        FileInfo fi = new FileInfo(f);
-                        if (fi.Length < thresholdBytes)
-                            continue;
-
-                        lock (lockObj)
-                        {
-                            if (!seenFiles.Add(f))
-                                continue;
-                        }
-
-                        JunkItem item = new JunkItem();
-                        item.Name = fn;
-                        item.Path = f;
-                        item.IsDirectory = false;
-                        item.Category = JunkCategory.LargeJunkStorage;
-                        item.SizeBytes = fi.Length;
-                        item.FileCount = 1;
-                        item.LastModified = fi.LastWriteTime.ToString("yyyy-MM-dd");
-                        item.RequiresAdmin = isWinRoot;
-                        item.ExcludeFromGrandTotal = isTempOrDump;
-
-                        if (isTempOrDump || isJunkExt)
-                        {
-                            item.Risk = isTempOrDump ? JunkRiskLevel.Safe : JunkRiskLevel.Review;
-                            item.Checked = isTempOrDump;
-                            item.Description = string.Format("占用超过 {0} 的大体积临时/转储或日志文件", JunkItem.FormatBytes(thresholdBytes));
-                            item.CleanImpact = isTempOrDump
-                                ? "安全可删：属于大体积临时或崩溃转储文件，可直接释放空间（已包含在系统缓存总计中）。"
-                                : "建议核对：属于大体积日志或备份文件，确认无需排查/还原后可清理。";
-                        }
-                        else
-                        {
-                            item.Risk = JunkRiskLevel.Caution;
-                            item.Checked = false;
-                            item.Description = "位于下载/桌面的大体积软件安装包或系统镜像文件";
-                            item.CleanImpact = "请自行核对：软件已安装完毕则无需留存安装包；如日后还要离线重装，请保留勿删。";
-                        }
-
-                        bag.Add(item);
-                    }
-                    catch { }
+                    if (!seenFiles.Add(fe.FullPath))
+                        continue;
                 }
 
-                if (depth < maxDepth)
+                JunkItem item = new JunkItem();
+                item.Name = fn;
+                item.Path = fe.FullPath;
+                item.IsDirectory = false;
+                item.Category = JunkCategory.LargeJunkStorage;
+                item.SizeBytes = fe.SizeBytes;
+                item.FileCount = 1;
+                item.LastModified = fe.LastWriteUtc > DateTime.MinValue ? fe.LastWriteUtc.ToLocalTime().ToString("yyyy-MM-dd") : "-";
+                item.RequiresAdmin = isWinRoot;
+                item.ExcludeFromGrandTotal = isTempOrDump;
+
+                if (isTempOrDump || isJunkExt)
                 {
-                    foreach (string sub in Directory.GetDirectories(dir))
-                    {
-                        string sn = Path.GetFileName(sub);
-                        if (!string.IsNullOrEmpty(sn) && !sn.StartsWith(".", StringComparison.Ordinal) && !sn.StartsWith("$", StringComparison.Ordinal))
-                            ScanLargeFilesRecursive(sub, depth + 1, maxDepth, thresholdBytes, isDownloadsOrDesktop, isTempOrDump, isWinRoot, seenFiles, lockObj, bag);
-                    }
+                    item.Risk = isTempOrDump ? JunkRiskLevel.Safe : JunkRiskLevel.Review;
+                    item.Checked = isTempOrDump;
+                    item.Description = string.Format("占用超过 {0} 的大体积临时/转储或日志文件", JunkItem.FormatBytes(thresholdBytes));
+                    item.CleanImpact = isTempOrDump
+                        ? "安全可删：属于大体积临时或崩溃转储文件，可直接释放空间（已包含在系统缓存总计中）。"
+                        : "建议核对：属于大体积日志或备份文件，确认无需排查/还原后可清理。";
+                }
+                else
+                {
+                    item.Risk = JunkRiskLevel.Caution;
+                    item.Checked = false;
+                    item.Description = "位于下载/桌面的大体积软件安装包或系统镜像文件";
+                    item.CleanImpact = "请自行核对：软件已安装完毕则无需留存安装包；如日后还要离线重装，请保留勿删。";
+                }
+
+                bag.Add(item);
+            }
+
+            if (depth < maxDepth)
+            {
+                for (int i = 0; i < subDirs.Count; i++)
+                {
+                    string sub = subDirs[i];
+                    string sn = Path.GetFileName(sub);
+                    if (!string.IsNullOrEmpty(sn) && !sn.StartsWith(".", StringComparison.Ordinal) && !sn.StartsWith("$", StringComparison.Ordinal))
+                        ScanLargeFilesRecursive(sub, depth + 1, maxDepth, thresholdBytes, isDownloadsOrDesktop, isTempOrDump, isWinRoot, seenFiles, lockObj, bag);
                 }
             }
-            catch { }
         }
 
         private static void AddIfDirExists(List<string> list, string path)
@@ -1540,17 +2272,185 @@ namespace OmniUninstaller
                 list.Add(norm);
         }
 
+        private static void BuildInstalledFootprint(
+            List<SoftwareItem> installedApps,
+            out List<string> installedRoots,
+            out HashSet<string> installedTokens)
+        {
+            installedRoots = new List<string>();
+            installedTokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            HashSet<string> rootSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            if (installedApps != null)
+            {
+                foreach (SoftwareItem app in installedApps)
+                {
+                    AddFootprintPath(app.InstallLocation, installedRoots, rootSeen, installedTokens);
+                    AddFootprintPath(SafeGetDirectoryName(app.ExecutablePath), installedRoots, rootSeen, installedTokens);
+
+                    if (!string.IsNullOrEmpty(app.ExecutablePath))
+                        AddTokenWords(installedTokens, SafeGetFileNameWithoutExtension(app.ExecutablePath));
+
+                    string iconPath;
+                    int iconIdx;
+                    PathHelper.ParseDisplayIcon(app.DisplayIconPath, out iconPath, out iconIdx);
+                    if (!string.IsNullOrEmpty(iconPath) && !PathHelper.IsGenericSystemLauncher(iconPath))
+                    {
+                        AddFootprintPath(SafeGetDirectoryName(iconPath), installedRoots, rootSeen, installedTokens);
+                        AddTokenWords(installedTokens, SafeGetFileNameWithoutExtension(iconPath));
+                    }
+
+                    string uCmd = !string.IsNullOrEmpty(app.UninstallCommand) ? app.UninstallCommand : app.QuietUninstallCommand;
+                    string uExe = PathHelper.ExtractExecutablePath(uCmd);
+                    if (!string.IsNullOrEmpty(uExe) && !PathHelper.IsGenericSystemLauncher(uExe) && PathHelper.IsConcreteDrivePath(uExe))
+                    {
+                        AddFootprintPath(SafeGetDirectoryName(uExe), installedRoots, rootSeen, installedTokens);
+                    }
+
+                    AddTokenWords(installedTokens, app.Name);
+                    AddTokenWords(installedTokens, PathHelper.NormalizeAppStem(app.Name));
+                    AddTokenWords(installedTokens, app.Publisher);
+                    AddTokenWords(installedTokens, PathHelper.StripCompanyLegalSuffix(app.Publisher));
+
+                    if (!string.IsNullOrEmpty(app.PackageFullName))
+                    {
+                        int us = app.PackageFullName.IndexOf('_');
+                        string fam = us > 0 ? app.PackageFullName.Substring(0, us) : app.PackageFullName;
+                        AddTokenWords(installedTokens, fam);
+                    }
+                }
+            }
+
+            // Include running processes & Start Menu targets so active portable tools are never misflagged
+            try
+            {
+                foreach (Process p in Process.GetProcesses())
+                {
+                    try
+                    {
+                        AddTokenWords(installedTokens, p.ProcessName);
+                        string mainExe = p.MainModule != null ? p.MainModule.FileName : "";
+                        if (!string.IsNullOrEmpty(mainExe))
+                            AddFootprintPath(SafeGetDirectoryName(mainExe), installedRoots, rootSeen, installedTokens);
+                    }
+                    catch { }
+                    finally
+                    {
+                        try { p.Dispose(); } catch { }
+                    }
+                }
+            }
+            catch { }
+
+            string[] startDirs = new string[]
+            {
+                Environment.GetFolderPath(Environment.SpecialFolder.Programs),
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms)
+            };
+            foreach (string sd in startDirs)
+            {
+                CollectShortcutFootprint(sd, 0, installedRoots, rootSeen, installedTokens);
+            }
+        }
+
+        private static void CollectShortcutFootprint(string dir, int depth, List<string> installedRoots, HashSet<string> rootSeen, HashSet<string> installedTokens)
+        {
+            if (depth > 2 || string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
+                return;
+            try
+            {
+                foreach (string lnk in Directory.GetFiles(dir, "*.lnk"))
+                {
+                    AddTokenWords(installedTokens, SafeGetFileNameWithoutExtension(lnk));
+                    string args;
+                    string tgt = NativeMethods.ResolveShortcutTarget(lnk, out args);
+                    if (!string.IsNullOrEmpty(tgt) && !PathHelper.IsGenericSystemLauncher(tgt))
+                    {
+                        AddTokenWords(installedTokens, SafeGetFileNameWithoutExtension(tgt));
+                        AddFootprintPath(SafeGetDirectoryName(tgt), installedRoots, rootSeen, installedTokens);
+                    }
+                }
+                if (depth < 2)
+                {
+                    foreach (string sub in Directory.GetDirectories(dir))
+                        CollectShortcutFootprint(sub, depth + 1, installedRoots, rootSeen, installedTokens);
+                }
+            }
+            catch { }
+        }
+
+        private static string SafeGetDirectoryName(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+                return "";
+            try
+            {
+                return Path.GetDirectoryName(path) ?? "";
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
+        private static string SafeGetFileNameWithoutExtension(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+                return "";
+            try
+            {
+                return Path.GetFileNameWithoutExtension(path) ?? "";
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
+        private static void AddFootprintPath(string rawDir, List<string> roots, HashSet<string> rootSeen, HashSet<string> tokens)
+        {
+            if (string.IsNullOrWhiteSpace(rawDir))
+                return;
+            string nl = PathHelper.NormalizePath(rawDir);
+            if (!string.IsNullOrEmpty(nl) && !PathHelper.IsProtectedSystemDirectory(nl) && rootSeen.Add(nl))
+            {
+                roots.Add(nl);
+                string leaf = Path.GetFileName(nl);
+                AddTokenWords(tokens, leaf);
+                AddTokenWords(tokens, PathHelper.NormalizeAppStem(leaf));
+            }
+        }
+
         private static void AddTokenWords(HashSet<string> set, string raw)
         {
             if (string.IsNullOrWhiteSpace(raw))
                 return;
-            set.Add(raw.Trim());
-            string[] parts = raw.Split(new char[] { ' ', '-', '_', '.', '(', ')', '[', ']' }, StringSplitOptions.RemoveEmptyEntries);
+            string trimmed = raw.Trim();
+            if (trimmed.Length >= 3)
+                set.Add(trimmed);
+            string[] parts = trimmed.Split(new char[] { ' ', '-', '_', '.', '(', ')', '[', ']', ',' }, StringSplitOptions.RemoveEmptyEntries);
             foreach (string p in parts)
             {
                 if (p.Length >= 3)
                     set.Add(p);
             }
+        }
+
+        private static bool IsTokenMatchedName(string folderName, HashSet<string> installedTokens)
+        {
+            if (string.IsNullOrWhiteSpace(folderName))
+                return false;
+            string stem = PathHelper.NormalizeAppStem(folderName);
+            if (installedTokens.Contains(folderName) || (!string.IsNullOrEmpty(stem) && installedTokens.Contains(stem)))
+                return true;
+            foreach (string tok in installedTokens)
+            {
+                if (tok.Length >= 4 &&
+                    (folderName.IndexOf(tok, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     (!string.IsNullOrEmpty(stem) && stem.Length >= 4 && tok.IndexOf(stem, StringComparison.OrdinalIgnoreCase) >= 0)))
+                    return true;
+            }
+            return false;
         }
 
         private static bool IsMatchedToInstalledApp(
@@ -1566,45 +2466,67 @@ namespace OmniUninstaller
                     dirPath.StartsWith(r + "\\", StringComparison.OrdinalIgnoreCase))
                     return true;
             }
-            if (installedTokens.Contains(folderName))
-                return true;
-            foreach (string tok in installedTokens)
-            {
-                if (tok.Length >= 4 && folderName.IndexOf(tok, StringComparison.OrdinalIgnoreCase) >= 0)
-                    return true;
-            }
-            return false;
+            return IsTokenMatchedName(folderName, installedTokens);
         }
 
-        private static bool HasCoreBinaryInTopTwoLevels(string dirPath)
+        private static bool IsCommonAppSubfolderName(string name)
+        {
+            return string.Equals(name, "bin", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(name, "lib", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(name, "data", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(name, "logs", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(name, "cache", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(name, "config", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(name, "resources", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(name, "locales", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(name, "plugins", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsLikelyCodecOrPluginContainer(string name)
+        {
+            string lower = (name ?? "").ToLowerInvariant();
+            return lower.Contains("plugin") || lower.Contains("vst") || lower.Contains("codec") ||
+                   lower.Contains("driver") || lower.Contains("font") || lower.Contains("runtime") ||
+                   lower.Contains("sdk");
+        }
+
+        private static bool HasRealAppBinaryInTopTwoLevels(string dirPath)
         {
             try
             {
-                foreach (string f in Directory.GetFiles(dirPath))
-                {
-                    string fn = Path.GetFileName(f).ToLowerInvariant();
-                    if ((fn.EndsWith(".exe") || fn.EndsWith(".dll") || fn.EndsWith(".sys") || fn.EndsWith(".msi")) &&
-                        !fn.StartsWith("uninst") && !fn.StartsWith("unins0"))
-                    {
-                        return true;
-                    }
-                }
+                if (ContainsRealExecutable(Directory.GetFiles(dirPath)))
+                    return true;
                 foreach (string sub in Directory.GetDirectories(dirPath))
                 {
-                    foreach (string f in Directory.GetFiles(sub))
-                    {
-                        string fn = Path.GetFileName(f).ToLowerInvariant();
-                        if ((fn.EndsWith(".exe") || fn.EndsWith(".dll") || fn.EndsWith(".sys") || fn.EndsWith(".msi")) &&
-                            !fn.StartsWith("uninst") && !fn.StartsWith("unins0"))
-                        {
-                            return true;
-                        }
-                    }
+                    if (ContainsRealExecutable(Directory.GetFiles(sub)))
+                        return true;
                 }
             }
             catch
             {
                 return true; // If inaccessible, treat conservatively as active
+            }
+            return false;
+        }
+
+        private static bool ContainsRealExecutable(string[] files)
+        {
+            foreach (string f in files)
+            {
+                string fn = Path.GetFileName(f).ToLowerInvariant();
+                if (!fn.EndsWith(".exe", StringComparison.Ordinal) && !fn.EndsWith(".msi", StringComparison.Ordinal))
+                    continue;
+                if (fn.StartsWith("uninst", StringComparison.Ordinal) ||
+                    fn.StartsWith("unins0", StringComparison.Ordinal) ||
+                    fn.Contains("uninstall") ||
+                    fn.StartsWith("crashpad", StringComparison.Ordinal) ||
+                    fn.StartsWith("crashreport", StringComparison.Ordinal) ||
+                    fn.StartsWith("bugreport", StringComparison.Ordinal) ||
+                    fn == "update.exe" || fn == "updater.exe")
+                {
+                    continue;
+                }
+                return true;
             }
             return false;
         }

@@ -275,6 +275,10 @@ namespace OmniUninstaller
             public long TotalBytes;
             public long CheckedBytes;
             public int CheckedCount;
+            public string CachedSizeText;
+            public string CachedCountText;
+            public float CachedTitleWidth;
+            public float CachedSizeWidth;
         }
 
         private enum RowKind { GroupHeader, ChildItem }
@@ -337,6 +341,7 @@ namespace OmniUninstaller
             _expandedState[JunkCategory.WindowsCache] = true;
             _expandedState[JunkCategory.AppAndBrowserCache] = true;
             _expandedState[JunkCategory.UselessFolders] = true;
+            _expandedState[JunkCategory.RegistryJunk] = true;
             _expandedState[JunkCategory.LargeJunkStorage] = true;
 
             _fadeTimer = new Timer();
@@ -350,12 +355,12 @@ namespace OmniUninstaller
                 {
                     _sbOpacity += _sbOpacity < target ? step : -step;
                     _sbOpacity = Math.Max(0f, Math.Min(1f, _sbOpacity));
-                    Invalidate();
+                    InvalidateScrollbar();
                 }
                 else
                 {
                     _sbOpacity = target;
-                    Invalidate();
+                    InvalidateScrollbar();
                     if (!keep) _fadeTimer.Stop();
                 }
             };
@@ -423,6 +428,13 @@ namespace OmniUninstaller
                 g.TotalBytes = tot;
                 g.CheckedBytes = chk;
                 g.CheckedCount = chkCnt;
+                g.CachedSizeText = g.Category == JunkCategory.RegistryJunk
+                    ? string.Format("{0} 项", g.Items.Count)
+                    : JunkItem.FormatBytes(g.TotalBytes);
+                g.CachedCountText = string.Format("已选 {0}/{1} 项", g.CheckedCount, g.Items.Count);
+                g.CachedSizeWidth = TextRenderer.MeasureText(g.CachedSizeText, DesignTokens.FontMonoBold).Width + 4f;
+                if (g.CachedTitleWidth <= 0f && !string.IsNullOrEmpty(g.Title))
+                    g.CachedTitleWidth = TextRenderer.MeasureText(g.Title, DesignTokens.FontSection).Width + 4f;
             }
             Invalidate();
         }
@@ -435,6 +447,29 @@ namespace OmniUninstaller
             RefreshGroupStats();
             if (ItemCheckedChanged != null)
                 ItemCheckedChanged(this, EventArgs.Empty);
+        }
+
+        public void SetExpandedAll(bool expanded)
+        {
+            _expandedState[JunkCategory.WindowsCache] = expanded;
+            _expandedState[JunkCategory.AppAndBrowserCache] = expanded;
+            _expandedState[JunkCategory.UselessFolders] = expanded;
+            _expandedState[JunkCategory.RegistryJunk] = expanded;
+            _expandedState[JunkCategory.LargeJunkStorage] = expanded;
+            for (int i = 0; i < _groups.Count; i++)
+                _groups[i].Expanded = expanded;
+            RebuildRenderRows();
+            Invalidate();
+        }
+
+        public bool AreAnyCollapsed()
+        {
+            for (int i = 0; i < _groups.Count; i++)
+            {
+                if (!_groups[i].Expanded)
+                    return true;
+            }
+            return false;
         }
 
         public void FocusCategory(JunkCategory targetCategory)
@@ -481,6 +516,7 @@ namespace OmniUninstaller
                     JunkCategory.WindowsCache,
                     JunkCategory.AppAndBrowserCache,
                     JunkCategory.UselessFolders,
+                    JunkCategory.RegistryJunk,
                     JunkCategory.LargeJunkStorage
                 };
 
@@ -499,6 +535,8 @@ namespace OmniUninstaller
                 {
                     int c = b.SizeBytes.CompareTo(a.SizeBytes);
                     if (c != 0) return c;
+                    int fc = b.FileCount.CompareTo(a.FileCount);
+                    if (fc != 0) return fc;
                     return string.Compare(a.Name, b.Name, StringComparison.CurrentCultureIgnoreCase);
                 });
 
@@ -530,9 +568,14 @@ namespace OmniUninstaller
                     gb.Icon = MacIconKind.JunkBrowser;
                     break;
                 case JunkCategory.UselessFolders:
-                    gb.Title = "软件孤儿残留";
-                    gb.Subtitle = "已卸载软件遗留目录与长期空文件夹";
+                    gb.Title = "软件孤儿残留目录";
+                    gb.Subtitle = "已卸载软件遗留目录（Program Files / AppData）与长期空文件夹";
                     gb.Icon = MacIconKind.JunkFolder;
+                    break;
+                case JunkCategory.RegistryJunk:
+                    gb.Title = "注册表孤儿残留";
+                    gb.Subtitle = "失效卸载项、App Paths、无效自启动与软件遗留注册表（清理前自动备份 .reg）";
+                    gb.Icon = MacIconKind.Registry;
                     break;
                 case JunkCategory.LargeJunkStorage:
                     gb.Title = "大体积无用文件";
@@ -685,15 +728,69 @@ namespace OmniUninstaller
             Invalidate();
         }
 
-        private int HitTestRow(int mouseY)
+        private void InvalidateScrollbar()
         {
-            float vy = mouseY + _scrollY;
-            for (int i = 0; i < _rows.Count; i++)
+            float scale = DesignTokens.GetDpiScale(this);
+            int w = DesignTokens.Scale(scale, 14);
+            Invalidate(new Rectangle(Math.Max(0, ClientSize.Width - w), 0, w, ClientSize.Height));
+        }
+
+        private void InvalidateRow(int rowIdx)
+        {
+            if (rowIdx < 0 || rowIdx >= _rows.Count)
+                return;
+            RenderRow r = _rows[rowIdx];
+            int y = (int)Math.Floor(r.Y - _scrollY) - 2;
+            int h = (int)Math.Ceiling(r.Height) + 4;
+            if (y + h < 0 || y > ClientSize.Height)
+                return;
+            Invalidate(new Rectangle(0, y, ClientSize.Width, h));
+        }
+
+        private int FindRowIndexAt(float virtualY)
+        {
+            int lo = 0;
+            int hi = _rows.Count - 1;
+            while (lo <= hi)
             {
-                if (vy >= _rows[i].Y && vy < _rows[i].Y + _rows[i].Height)
-                    return i;
+                int mid = (lo + hi) >> 1;
+                RenderRow r = _rows[mid];
+                if (virtualY < r.Y)
+                    hi = mid - 1;
+                else if (virtualY >= r.Y + r.Height)
+                    lo = mid + 1;
+                else
+                    return mid;
             }
             return -1;
+        }
+
+        private int FindFirstRowEndingAfter(float virtualTop)
+        {
+            int lo = 0;
+            int hi = _rows.Count - 1;
+            int ans = _rows.Count;
+            while (lo <= hi)
+            {
+                int mid = (lo + hi) >> 1;
+                RenderRow r = _rows[mid];
+                if (r.Y + r.Height >= virtualTop)
+                {
+                    ans = mid;
+                    hi = mid - 1;
+                }
+                else
+                {
+                    lo = mid + 1;
+                }
+            }
+            return ans;
+        }
+
+        private int HitTestRow(int mouseY)
+        {
+            if (_rows.Count == 0) return -1;
+            return FindRowIndexAt(mouseY + _scrollY);
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
@@ -722,8 +819,10 @@ namespace OmniUninstaller
             Cursor = hit >= 0 ? Cursors.Hand : Cursors.Default;
             if (hit != _hoverRowIdx)
             {
+                int old = _hoverRowIdx;
                 _hoverRowIdx = hit;
-                Invalidate();
+                InvalidateRow(old);
+                InvalidateRow(_hoverRowIdx);
             }
             if (hit != _lastTipRow)
             {
@@ -745,11 +844,12 @@ namespace OmniUninstaller
         {
             base.OnMouseLeave(e);
             _sbHovered = false;
+            int old = _hoverRowIdx;
             _hoverRowIdx = -1;
             _lastTipRow = -1;
             _hoverTip.SetToolTip(this, "");
             Cursor = Cursors.Default;
-            Invalidate();
+            InvalidateRow(old);
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
@@ -793,6 +893,7 @@ namespace OmniUninstaller
             }
             else if (row.Kind == RowKind.ChildItem && row.Item != null)
             {
+                JunkItem prevSel = _selectedItem;
                 bool selChanged = _selectedItem != row.Item;
                 _selectedItem = row.Item;
 
@@ -806,7 +907,14 @@ namespace OmniUninstaller
                 }
                 else
                 {
-                    Invalidate();
+                    if (selChanged && prevSel != null)
+                    {
+                        for (int k = Math.Max(0, hit - 40); k < Math.Min(_rows.Count, hit + 40); k++)
+                        {
+                            if (_rows[k].Item == prevSel) { InvalidateRow(k); break; }
+                        }
+                    }
+                    InvalidateRow(hit);
                 }
 
                 if (selChanged && SelectedItemChanged != null)
@@ -844,13 +952,10 @@ namespace OmniUninstaller
             float scale = DesignTokens.GetDpiScale(this);
             g.Clear(Parent != null ? Parent.BackColor : pal.WorkspaceBg);
 
-            if (_groups.Count == 0)
+            if (_groups.Count == 0 || _rows.Count == 0)
             {
-                using (StringFormat esf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                {
-                    DesignTokens.DrawText(g, "当前视图暂无符合条件的垃圾清理项", DesignTokens.FontBody, pal.TextMuted,
-                        new RectangleF(0, 0, ClientSize.Width, ClientSize.Height), esf);
-                }
+                DesignTokens.DrawText(g, "当前视图暂无符合条件的垃圾清理项", DesignTokens.FontBody, pal.TextMuted,
+                    new RectangleF(0, 0, ClientSize.Width, ClientSize.Height), DesignTokens.SfCenterCenterNoWrap);
                 return;
             }
 
@@ -859,38 +964,57 @@ namespace OmniUninstaller
             float cardW = Math.Max(120f, ClientSize.Width - cardLeft - cardRightPadding);
             float cardRad = 10f * scale;
 
-            for (int i = 0; i < _rows.Count; i++)
-            {
-                RenderRow r = _rows[i];
-                if (r.Kind != RowKind.GroupHeader)
-                    continue;
-                float top = r.CardTop - _scrollY;
-                float bottom = r.CardBottom - _scrollY;
-                if (bottom < 0 || top > ClientSize.Height)
-                    continue;
+            float clipTop = Math.Max(0f, e.ClipRectangle.Top);
+            float clipBottom = Math.Min(ClientSize.Height, e.ClipRectangle.Bottom);
 
-                RectangleF cardRect = new RectangleF(cardLeft, top, cardW, bottom - top);
-                DesignTokens.DrawGlassCard(g, cardRect, cardRad, pal, false);
+            // Draw only group cards intersecting the viewport; use fast middle-band fill when card extends far beyond top and bottom
+            int firstVisible = FindFirstRowEndingAfter(clipTop + _scrollY - 60f);
+            GroupBlock prevGroup = null;
+            if (firstVisible < _rows.Count)
+            {
+                RenderRow anchor = _rows[firstVisible];
+                prevGroup = anchor.Group;
+                DrawGroupCardFast(g, anchor.CardTop - _scrollY, anchor.CardBottom - _scrollY, cardLeft, cardW, cardRad, ClientSize.Height, pal);
             }
 
-            using (StringFormat lsf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
-            using (StringFormat rsf = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
-            using (StringFormat csf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
+            for (int i = firstVisible; i < _rows.Count; i++)
             {
-                for (int i = 0; i < _rows.Count; i++)
+                RenderRow r = _rows[i];
+                float top = r.Y - _scrollY;
+                if (top > clipBottom)
+                    break;
+                if (r.Kind == RowKind.GroupHeader && r.Group != prevGroup)
+                {
+                    prevGroup = r.Group;
+                    DrawGroupCardFast(g, r.CardTop - _scrollY, r.CardBottom - _scrollY, cardLeft, cardW, cardRad, ClientSize.Height, pal);
+                }
+            }
+
+            StringFormat lsf = DesignTokens.SfNearCenterNoWrapEllipsis;
+            StringFormat rsf = DesignTokens.SfFarCenterNoWrap;
+            StringFormat csf = DesignTokens.SfCenterCenterNoWrap;
+
+            using (Pen hairlinePen = new Pen(pal.Hairline, 1f))
+            using (Pen selectedPen = new Pen(pal.TableRowSelectedBorder, 1f))
+            using (Pen cbBorderPen = new Pen(pal.StrongHairline, 1.3f))
+            using (Pen partialPen = new Pen(pal.TextOnAccent, 1.8f * scale) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+            {
+                for (int i = firstVisible; i < _rows.Count; i++)
                 {
                     RenderRow row = _rows[i];
                     float y = row.Y - _scrollY;
-                    if (y + row.Height < 0 || y > ClientSize.Height)
+                    if (y > clipBottom)
+                        break;
+                    if (y + row.Height < clipTop)
                         continue;
 
                     if (row.Kind == RowKind.GroupHeader)
                     {
-                        DrawGroupHeader(g, row.Group, cardLeft, y, cardW, row.Height, i == _hoverRowIdx, scale, pal, lsf, rsf, csf);
+                        DrawGroupHeader(g, row.Group, cardLeft, y, cardW, row.Height, i == _hoverRowIdx, scale, pal, lsf, rsf, csf, hairlinePen, cbBorderPen, partialPen);
                     }
                     else
                     {
-                        DrawChildRow(g, row.Item, cardLeft, y, cardW, row.Height, row.IsLastInGroup, i == _hoverRowIdx, _selectedItem == row.Item, scale, pal, lsf, rsf, csf);
+                        DrawChildRow(g, row.Item, cardLeft, y, cardW, row.Height, row.IsLastInGroup, i == _hoverRowIdx, _selectedItem == row.Item, scale, pal, lsf, rsf, csf, hairlinePen, selectedPen, cbBorderPen, partialPen);
                     }
                 }
             }
@@ -906,40 +1030,53 @@ namespace OmniUninstaller
                 int alpha = (int)Math.Round(pal.ScrollbarThumb.A * _sbOpacity);
                 RectangleF thumbRect = new RectangleF(trackX, thumbY, sbW, thumbH);
                 using (GraphicsPath tp = DesignTokens.CreateRoundedRect(thumbRect, sbW / 2f))
-                using (SolidBrush tb = new SolidBrush(Color.FromArgb(alpha, pal.ScrollbarThumb)))
                 {
-                    g.FillPath(tb, tp);
+                    g.FillPath(DesignTokens.GetCachedBrush(Color.FromArgb(alpha, pal.ScrollbarThumb)), tp);
                 }
             }
         }
 
+        private static void DrawGroupCardFast(Graphics g, float top, float bottom, float cardLeft, float cardW, float cardRad, int viewH, ThemePalette pal)
+        {
+            if (bottom < 0 || top > viewH)
+                return;
+            if (top < -24f && bottom > viewH + 24f)
+            {
+                // Entire viewport sits inside one tall group card: avoid constructing a multi-thousand-pixel GraphicsPath
+                RectangleF midRect = new RectangleF(cardLeft, -2f, cardW, viewH + 4f);
+                g.FillRectangle(DesignTokens.GetCachedBrush(pal.CardBg), midRect);
+                using (Pen bp = new Pen(pal.CardBorder, 1f))
+                {
+                    g.DrawLine(bp, cardLeft + 0.5f, 0f, cardLeft + 0.5f, viewH);
+                    g.DrawLine(bp, cardLeft + cardW - 0.5f, 0f, cardLeft + cardW - 0.5f, viewH);
+                }
+                return;
+            }
+            DesignTokens.DrawGlassCard(g, new RectangleF(cardLeft, top, cardW, bottom - top), cardRad, pal, false);
+        }
+
         private static void DrawGroupHeader(
             Graphics g, GroupBlock gb, float x, float y, float w, float h, bool hovered,
-            float scale, ThemePalette pal, StringFormat lsf, StringFormat rsf, StringFormat csf)
+            float scale, ThemePalette pal, StringFormat lsf, StringFormat rsf, StringFormat csf,
+            Pen hairlinePen, Pen cbBorderPen, Pen partialPen)
         {
             if (hovered)
             {
                 using (GraphicsPath hp = DesignTokens.CreateRoundedRect(new RectangleF(x + 2, y + 2, w - 4, h - 4), 8f * scale))
-                using (SolidBrush hb = new SolidBrush(pal.TableRowHover))
                 {
-                    g.FillPath(hb, hp);
+                    g.FillPath(DesignTokens.GetCachedBrush(pal.TableRowHover), hp);
                 }
             }
 
             if (gb.Expanded)
-            {
-                using (Pen sep = new Pen(pal.Hairline, 1f))
-                {
-                    g.DrawLine(sep, x + 12f * scale, y + h - 1, x + w - 12f * scale, y + h - 1);
-                }
-            }
+                g.DrawLine(hairlinePen, x + 12f * scale, y + h - 1, x + w - 12f * scale, y + h - 1);
 
             float cbSz = 16f * scale;
             float cbx = x + 16f * scale;
             float cby = y + (h - cbSz) / 2f;
             bool allChk = gb.CheckedCount == gb.Items.Count && gb.Items.Count > 0;
             bool partialChk = gb.CheckedCount > 0 && gb.CheckedCount < gb.Items.Count;
-            DrawCheckbox(g, new RectangleF(cbx, cby, cbSz, cbSz), allChk, partialChk, scale, pal);
+            DrawCheckbox(g, new RectangleF(cbx, cby, cbSz, cbSz), allChk, partialChk, scale, pal, cbBorderPen, partialPen);
 
             float iconSz = 17f * scale;
             float ix = cbx + cbSz + 12f * scale;
@@ -952,20 +1089,18 @@ namespace OmniUninstaller
             VectorIcons.Draw(g, gb.Expanded ? MacIconKind.ChevronDown : MacIconKind.ChevronRight,
                 new RectangleF(chevX, y + (h - chevSz) / 2f, chevSz, chevSz), pal.TextSecondary, 1.6f * scale);
 
-            string sizeStr = JunkItem.FormatBytes(gb.TotalBytes);
-            SizeF ssz = g.MeasureString(sizeStr, DesignTokens.FontMonoBold);
-            float rightZoneW = Math.Max(78f * scale, ssz.Width + 12f * scale);
+            string sizeStr = gb.CachedSizeText ?? "";
+            float rightZoneW = Math.Max(78f * scale, gb.CachedSizeWidth + 8f * scale);
             RectangleF sizeRect = new RectangleF(chevX - rightZoneW - 8f * scale, y + 10f * scale, rightZoneW, 20f * scale);
             DesignTokens.DrawText(g, sizeStr, DesignTokens.FontMonoBold, pal.TextPrimary, sizeRect, rsf);
 
-            string cntStr = string.Format("已选 {0}/{1} 项", gb.CheckedCount, gb.Items.Count);
+            string cntStr = gb.CachedCountText ?? "";
             RectangleF cntRect = new RectangleF(chevX - 110f * scale - 8f * scale, y + 31f * scale, 110f * scale, 16f * scale);
             DesignTokens.DrawText(g, cntStr, DesignTokens.FontCaption, pal.TextMuted, cntRect, rsf);
 
             float textLeft = ix + iconSz + 12f * scale;
             float maxTextRight = sizeRect.Left - 10f * scale;
-            SizeF tsz = g.MeasureString(gb.Title, DesignTokens.FontSection);
-            float titleW = Math.Min(tsz.Width + 6f, Math.Max(80f, maxTextRight - textLeft - 78f * scale));
+            float titleW = Math.Min(gb.CachedTitleWidth + 2f, Math.Max(80f, maxTextRight - textLeft - 78f * scale));
             DesignTokens.DrawText(g, gb.Title, DesignTokens.FontSection, pal.TextPrimary,
                 new RectangleF(textLeft, y + 10f * scale, titleW, 20f * scale), lsf);
 
@@ -977,9 +1112,8 @@ namespace OmniUninstaller
             if (badgeRect.Right < maxTextRight)
             {
                 using (GraphicsPath bp = DesignTokens.CreateRoundedRect(badgeRect, 5f * scale))
-                using (SolidBrush bb = new SolidBrush(Color.FromArgb(pal.IsDark ? 36 : 22, gBadgeColor)))
                 {
-                    g.FillPath(bb, bp);
+                    g.FillPath(DesignTokens.GetCachedBrush(Color.FromArgb(pal.IsDark ? 36 : 22, gBadgeColor)), bp);
                 }
                 DesignTokens.DrawText(g, gBadgeText, DesignTokens.FontCaptionBold, gBadgeColor, badgeRect, csf);
             }
@@ -990,40 +1124,33 @@ namespace OmniUninstaller
 
         private static void DrawChildRow(
             Graphics g, JunkItem it, float x, float y, float w, float h, bool isLast, bool hovered, bool selected,
-            float scale, ThemePalette pal, StringFormat lsf, StringFormat rsf, StringFormat csf)
+            float scale, ThemePalette pal, StringFormat lsf, StringFormat rsf, StringFormat csf,
+            Pen hairlinePen, Pen selectedPen, Pen cbBorderPen, Pen partialPen)
         {
             RectangleF rowBgRect = new RectangleF(x + 8f * scale, y + 2f * scale, w - 16f * scale, h - 4f * scale);
             if (selected)
             {
                 using (GraphicsPath rp = DesignTokens.CreateRoundedRect(rowBgRect, 7f * scale))
-                using (SolidBrush sb = new SolidBrush(pal.TableRowSelected))
-                using (Pen sp = new Pen(pal.TableRowSelectedBorder, 1f))
                 {
-                    g.FillPath(sb, rp);
-                    g.DrawPath(sp, rp);
+                    g.FillPath(DesignTokens.GetCachedBrush(pal.TableRowSelected), rp);
+                    g.DrawPath(selectedPen, rp);
                 }
             }
             else if (hovered)
             {
                 using (GraphicsPath rp = DesignTokens.CreateRoundedRect(rowBgRect, 7f * scale))
-                using (SolidBrush hb = new SolidBrush(pal.TableRowHover))
                 {
-                    g.FillPath(hb, rp);
+                    g.FillPath(DesignTokens.GetCachedBrush(pal.TableRowHover), rp);
                 }
             }
 
             if (!isLast && !selected)
-            {
-                using (Pen sep = new Pen(Color.FromArgb(14, 255, 255, 255), 1f))
-                {
-                    g.DrawLine(sep, x + 48f * scale, y + h - 1, x + w - 18f * scale, y + h - 1);
-                }
-            }
+                g.DrawLine(hairlinePen, x + 48f * scale, y + h - 1, x + w - 18f * scale, y + h - 1);
 
             float cbSz = 15f * scale;
             float cbx = x + 32f * scale;
             float cby = y + (h - cbSz) / 2f;
-            DrawCheckbox(g, new RectangleF(cbx, cby, cbSz, cbSz), it.Checked, false, scale, pal);
+            DrawCheckbox(g, new RectangleF(cbx, cby, cbSz, cbSz), it.Checked, false, scale, pal, cbBorderPen, partialPen);
 
             Color riskCol = GetRiskColor(it.Risk, pal);
             string riskLabel = GetRiskBadgeLabel(it.Risk);
@@ -1032,19 +1159,22 @@ namespace OmniUninstaller
             float badgeX = x + w - 18f * scale - badgeW;
             RectangleF badgeRect = new RectangleF(badgeX, y + (h - badgeH) / 2f, badgeW, badgeH);
             using (GraphicsPath bp = DesignTokens.CreateRoundedRect(badgeRect, 5f * scale))
-            using (SolidBrush bb = new SolidBrush(Color.FromArgb(pal.IsDark ? 34 : 22, riskCol)))
             {
-                g.FillPath(bb, bp);
+                g.FillPath(DesignTokens.GetCachedBrush(Color.FromArgb(pal.IsDark ? 34 : 22, riskCol)), bp);
             }
             DesignTokens.DrawText(g, riskLabel, DesignTokens.FontCaptionBold, riskCol, badgeRect, csf);
 
-            string szStr = it.GetFormattedSize();
+            string szStr = it.IsRegistry
+                ? (!string.IsNullOrEmpty(it.RegistryValueName) ? "键值残留" : "注册表项")
+                : it.GetFormattedSize();
             float szW = 78f * scale;
             RectangleF szRect = new RectangleF(badgeX - szW - 10f * scale, y, szW, h);
-            Color szCol = it.SizeBytes >= 100L * 1024 * 1024 ? pal.WarningAmber : pal.TextPrimary;
-            DesignTokens.DrawText(g, szStr, DesignTokens.FontMonoBold, szCol, szRect, rsf);
+            Color szCol = it.IsRegistry ? pal.TextSecondary : (it.SizeBytes >= 100L * 1024 * 1024 ? pal.WarningAmber : pal.TextPrimary);
+            DesignTokens.DrawText(g, szStr, it.IsRegistry ? DesignTokens.FontCaption : DesignTokens.FontMonoBold, szCol, szRect, rsf);
 
-            string cntStr = it.IsRecycleBin ? string.Format("{0} 项", it.FileCount) : (it.FileCount + " 文件");
+            string cntStr = it.IsRegistry
+                ? string.Format("{0} 条", Math.Max(1, it.FileCount))
+                : (it.IsRecycleBin ? string.Format("{0} 项", it.FileCount) : (it.FileCount + " 文件"));
             float cntW = 64f * scale;
             RectangleF cntRect = new RectangleF(szRect.Left - cntW - 6f * scale, y, cntW, h);
             DesignTokens.DrawText(g, cntStr, DesignTokens.FontMono, pal.TextMuted, cntRect, rsf);
@@ -1055,20 +1185,23 @@ namespace OmniUninstaller
             DesignTokens.DrawText(g, it.Name, DesignTokens.FontBodyBold, pal.TextPrimary,
                 new RectangleF(nameLeft, y + 4f * scale, nameW, 20f * scale), lsf);
 
-            string subPath = it.IsRecycleBin ? it.Description : it.Path;
+            string subPath = it.IsRecycleBin
+                ? it.Description
+                : (it.IsRegistry && !string.IsNullOrEmpty(it.RegistryValueName)
+                    ? (it.Path + "  [" + it.RegistryValueName + "]")
+                    : it.Path);
             DesignTokens.DrawText(g, subPath, DesignTokens.FontCaption, pal.TextMuted,
                 new RectangleF(nameLeft, y + 23f * scale, nameW, 16f * scale), lsf);
         }
 
-        private static void DrawCheckbox(Graphics g, RectangleF rect, bool isChecked, bool isPartial, float scale, ThemePalette pal)
+        private static void DrawCheckbox(Graphics g, RectangleF rect, bool isChecked, bool isPartial, float scale, ThemePalette pal, Pen cbBorderPen, Pen partialPen)
         {
             g.SmoothingMode = SmoothingMode.AntiAlias;
             using (GraphicsPath cbp = DesignTokens.CreateRoundedRect(rect, 4f * scale))
             {
                 if (isChecked || isPartial)
                 {
-                    using (SolidBrush fb = new SolidBrush(pal.Accent))
-                        g.FillPath(fb, cbp);
+                    g.FillPath(DesignTokens.GetCachedBrush(pal.Accent), cbp);
                     if (isChecked)
                     {
                         RectangleF ck = new RectangleF(rect.X + 2.5f * scale, rect.Y + 2.5f * scale, rect.Width - 5f * scale, rect.Height - 5f * scale);
@@ -1076,18 +1209,12 @@ namespace OmniUninstaller
                     }
                     else
                     {
-                        using (Pen mp = new Pen(pal.TextOnAccent, 1.8f * scale))
-                        {
-                            mp.StartCap = LineCap.Round;
-                            mp.EndCap = LineCap.Round;
-                            g.DrawLine(mp, rect.X + 3.5f * scale, rect.Y + rect.Height / 2f, rect.Right - 3.5f * scale, rect.Y + rect.Height / 2f);
-                        }
+                        g.DrawLine(partialPen, rect.X + 3.5f * scale, rect.Y + rect.Height / 2f, rect.Right - 3.5f * scale, rect.Y + rect.Height / 2f);
                     }
                 }
                 else
                 {
-                    using (Pen bp = new Pen(pal.StrongHairline, 1.3f))
-                        g.DrawPath(bp, cbp);
+                    g.DrawPath(cbBorderPen, cbp);
                 }
             }
         }
@@ -1121,6 +1248,7 @@ namespace OmniUninstaller
                 case JunkCategory.WindowsCache: return "安全可删";
                 case JunkCategory.AppAndBrowserCache: return "安全可删";
                 case JunkCategory.UselessFolders: return "建议复核";
+                case JunkCategory.RegistryJunk: return "建议复核";
                 case JunkCategory.LargeJunkStorage: return "分级清理";
                 default: return "安全可删";
             }
@@ -1133,6 +1261,7 @@ namespace OmniUninstaller
                 case JunkCategory.WindowsCache: return pal.SuccessDot;
                 case JunkCategory.AppAndBrowserCache: return pal.SuccessDot;
                 case JunkCategory.UselessFolders: return pal.WarningAmber;
+                case JunkCategory.RegistryJunk: return pal.WarningAmber;
                 case JunkCategory.LargeJunkStorage: return pal.Accent;
                 default: return pal.Accent;
             }
@@ -1294,27 +1423,42 @@ namespace OmniUninstaller
                         g.DrawPath(spen, sp);
                     }
                     float spPad = 12f * scale;
-                    DesignTokens.DrawText(g, "占用空间与体积占比", DesignTokens.FontCaption, pal.TextSecondary,
-                        new RectangleF(shareCard.X + spPad, shareCard.Y + 8 * scale, w * 0.55f, 16 * scale), lsf);
-                    string shareVal = string.Format("{0}  ({1:F1}%)", _item.GetFormattedSize(), pct);
-                    using (StringFormat rsf = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center })
+                    if (_item.IsRegistry)
                     {
-                        DesignTokens.DrawText(g, shareVal, DesignTokens.FontMonoBold, pal.Accent,
-                            new RectangleF(shareCard.X + spPad, shareCard.Y + 6 * scale, w - spPad * 2f, 20 * scale), rsf);
-                    }
-                    RectangleF barTrack = new RectangleF(shareCard.X + spPad, shareCard.Y + 38 * scale, w - spPad * 2f, 6f * scale);
-                    using (GraphicsPath tp = DesignTokens.CreateRoundedRect(barTrack, 3f * scale))
-                    using (SolidBrush tb = new SolidBrush(pal.IsDark ? Color.FromArgb(35, 42, 52) : pal.SegmentedTrackBg))
-                    {
-                        g.FillPath(tb, tp);
-                    }
-                    if (pct > 0.4)
-                    {
-                        float fw = Math.Max(6f * scale, (float)(barTrack.Width * (pct / 100.0)));
-                        using (GraphicsPath fp = DesignTokens.CreateRoundedRect(new RectangleF(barTrack.X, barTrack.Y, fw, barTrack.Height), 3f * scale))
-                        using (SolidBrush fb = new SolidBrush(riskCol))
+                        DesignTokens.DrawText(g, "注册表清理保障", DesignTokens.FontCaption, pal.TextSecondary,
+                            new RectangleF(shareCard.X + spPad, shareCard.Y + 8 * scale, w * 0.55f, 16 * scale), lsf);
+                        using (StringFormat rsf = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center })
                         {
-                            g.FillPath(fb, fp);
+                            DesignTokens.DrawText(g, string.Format("{0} 条 · 自动备份 .reg", Math.Max(1, _item.FileCount)), DesignTokens.FontMonoBold, pal.Accent,
+                                new RectangleF(shareCard.X + spPad, shareCard.Y + 6 * scale, w - spPad * 2f, 20 * scale), rsf);
+                        }
+                        DesignTokens.DrawText(g, "清理前自动导出注册表分支备份至 %LocalAppData%\\RubbishT\\Backups", DesignTokens.FontCaption, pal.TextMuted,
+                            new RectangleF(shareCard.X + spPad, shareCard.Y + 33 * scale, w - spPad * 2f, 18 * scale), lsf);
+                    }
+                    else
+                    {
+                        DesignTokens.DrawText(g, "占用空间与体积占比", DesignTokens.FontCaption, pal.TextSecondary,
+                            new RectangleF(shareCard.X + spPad, shareCard.Y + 8 * scale, w * 0.55f, 16 * scale), lsf);
+                        string shareVal = string.Format("{0}  ({1:F1}%)", _item.GetFormattedSize(), pct);
+                        using (StringFormat rsf = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center })
+                        {
+                            DesignTokens.DrawText(g, shareVal, DesignTokens.FontMonoBold, pal.Accent,
+                                new RectangleF(shareCard.X + spPad, shareCard.Y + 6 * scale, w - spPad * 2f, 20 * scale), rsf);
+                        }
+                        RectangleF barTrack = new RectangleF(shareCard.X + spPad, shareCard.Y + 38 * scale, w - spPad * 2f, 6f * scale);
+                        using (GraphicsPath tp = DesignTokens.CreateRoundedRect(barTrack, 3f * scale))
+                        using (SolidBrush tb = new SolidBrush(pal.IsDark ? Color.FromArgb(35, 42, 52) : pal.SegmentedTrackBg))
+                        {
+                            g.FillPath(tb, tp);
+                        }
+                        if (pct > 0.4)
+                        {
+                            float fw = Math.Max(6f * scale, (float)(barTrack.Width * (pct / 100.0)));
+                            using (GraphicsPath fp = DesignTokens.CreateRoundedRect(new RectangleF(barTrack.X, barTrack.Y, fw, barTrack.Height), 3f * scale))
+                            using (SolidBrush fb = new SolidBrush(riskCol))
+                            {
+                                g.FillPath(fb, fp);
+                            }
                         }
                     }
                     y += shareCard.Height + 12 * scale;
@@ -1329,20 +1473,36 @@ namespace OmniUninstaller
                     _btnCopyHit = new RectangleF(pad + pw + gap, y, pw, pillH);
                     _btnToggleHit = new RectangleF(pad + (pw + gap) * 2f, y, pw, pillH);
 
-                    DrawInlineAction(g, _btnOpenHit, "打开目录", _hoverBtn == 1, !_item.IsRecycleBin, scale, pal, csf);
+                    string openBtnLabel = _item.IsRegistry ? "打开注册表" : "打开目录";
+                    DrawInlineAction(g, _btnOpenHit, openBtnLabel, _hoverBtn == 1, !_item.IsRecycleBin, scale, pal, csf);
                     DrawInlineAction(g, _btnCopyHit, "复制路径", _hoverBtn == 2, true, scale, pal, csf);
                     DrawInlineAction(g, _btnToggleHit, _item.Checked ? "取消勾选" : "勾选清理", _hoverBtn == 3, true, scale, pal, csf);
                     y += pillH + 14 * scale;
 
-                    y = DrawKv(g, "修改时间", string.IsNullOrEmpty(_item.LastModified) ? "-" : _item.LastModified, DesignTokens.FontCaption, DesignTokens.FontMono, pad, y, w, scale, pal);
-                    y = DrawKv(g, "包含文件数", _item.FileCount.ToString("N0") + " 个", DesignTokens.FontCaption, DesignTokens.FontMono, pad, y, w, scale, pal);
+                    if (_item.IsRegistry)
+                    {
+                        y = DrawKv(g, "包含条目数", Math.Max(1, _item.FileCount).ToString("N0") + " 条", DesignTokens.FontCaption, DesignTokens.FontMono, pad, y, w, scale, pal);
+                        if (!string.IsNullOrEmpty(_item.RegistryValueName))
+                        {
+                            string valInfo = _item.RegistryValueName;
+                            if (_item.AdditionalPaths != null && _item.AdditionalPaths.Count > 0)
+                                valInfo += string.Format("\n（及另外 {0} 条失效键值）", _item.AdditionalPaths.Count);
+                            y = DrawKv(g, "目标注册表键值", valInfo, DesignTokens.FontCaption, DesignTokens.FontCaption, pad, y, w, scale, pal);
+                        }
+                        y = DrawKv(g, "完整注册表路径", _item.Path, DesignTokens.FontCaption, DesignTokens.FontCaption, pad, y, w, scale, pal);
+                    }
+                    else
+                    {
+                        y = DrawKv(g, "修改时间", string.IsNullOrEmpty(_item.LastModified) ? "-" : _item.LastModified, DesignTokens.FontCaption, DesignTokens.FontMono, pad, y, w, scale, pal);
+                        y = DrawKv(g, "包含文件数", _item.FileCount.ToString("N0") + " 个", DesignTokens.FontCaption, DesignTokens.FontMono, pad, y, w, scale, pal);
 
-                    string fullPath = _item.IsRecycleBin
-                        ? "系统全盘回收站 (SHEmptyRecycleBin)"
-                        : (_item.Path + (!string.IsNullOrEmpty(_item.FilePattern) ? "\\" + _item.FilePattern : ""));
-                    if (_item.AdditionalPaths != null && _item.AdditionalPaths.Count > 0)
-                        fullPath += string.Format("\n（共包含 {0} 处关联子目录）", _item.AdditionalPaths.Count + 1);
-                    y = DrawKv(g, "完整路径", fullPath, DesignTokens.FontCaption, DesignTokens.FontCaption, pad, y, w, scale, pal);
+                        string fullPath = _item.IsRecycleBin
+                            ? "系统全盘回收站 (SHEmptyRecycleBin)"
+                            : (_item.Path + (!string.IsNullOrEmpty(_item.FilePattern) ? "\\" + _item.FilePattern : ""));
+                        if (_item.AdditionalPaths != null && _item.AdditionalPaths.Count > 0)
+                            fullPath += string.Format("\n（共包含 {0} 处关联子目录）", _item.AdditionalPaths.Count + 1);
+                        y = DrawKv(g, "完整路径", fullPath, DesignTokens.FontCaption, DesignTokens.FontCaption, pad, y, w, scale, pal);
+                    }
 
                     _contentHeight = (int)(y + _scrollY + 10);
                 }
@@ -1508,6 +1668,7 @@ namespace OmniUninstaller
         private int _winCount;
         private int _appCount;
         private int _folderCount;
+        private int _regCount;
         private int _largeCount;
         private int _softCount;
         private int _orphanCount;
@@ -1561,6 +1722,7 @@ namespace OmniUninstaller
                 _winBytes = js.WindowsCacheBytes; _winCount = js.WindowsCacheCount;
                 _appBytes = js.AppCacheBytes; _appCount = js.AppCacheCount;
                 _folderBytes = js.UselessFolderBytes; _folderCount = js.UselessFolderCount;
+                _regCount = js.RegistryJunkCount;
                 _largeBytes = js.LargeStorageBytes; _largeCount = js.LargeStorageCount;
             }
             if (ss != null)
@@ -1675,8 +1837,9 @@ namespace OmniUninstaller
             DrawOverviewStatCard(g, _cardRects[1], "浏览器与开发缓存", JunkItem.FormatBytes(_appBytes),
                 string.Format("{0} 项 · 保护书签密码", _appCount), "Edge / Chrome、开发及桌面软件缓存", pal.Accent, MacIconKind.JunkBrowser, _hoverCard == 1, scale, pal);
 
-            DrawOverviewStatCard(g, _cardRects[2], "软件孤儿残留", JunkItem.FormatBytes(_folderBytes),
-                string.Format("{0} 项 · 建议复核", _folderCount), "空软件目录与疑似已卸载残留文件夹", pal.WarningAmber, MacIconKind.JunkFolder, _hoverCard == 2, scale, pal);
+            DrawOverviewStatCard(g, _cardRects[2], "软件孤儿与注册表残留", JunkItem.FormatBytes(_folderBytes),
+                string.Format("目录 {0} 项 · 注册表 {1} 项", _folderCount, _regCount),
+                "含 AppData 孤儿目录、空目录与失效注册表", pal.WarningAmber, MacIconKind.JunkFolder, _hoverCard == 2, scale, pal);
 
             DrawOverviewStatCard(g, _cardRects[3], "大体积与软件资产", JunkItem.FormatBytes(_largeBytes),
                 string.Format("大文件 {0} 项 · 软件 {1} 款", _largeCount, _softCount),
@@ -1744,6 +1907,7 @@ namespace OmniUninstaller
         private readonly IosToggleSwitch _swWinGet;
         private readonly IosToggleSwitch _swSizes;
         private readonly IosToggleSwitch _swJunkFolders;
+        private readonly IosToggleSwitch _swJunkRegistry;
         private readonly IosToggleSwitch _swJunkInstallers;
         private readonly MacSegmentedControl _segThreshold;
 
@@ -1778,7 +1942,8 @@ namespace OmniUninstaller
             _swPortable = AddToggle(_cardPolicy, "扫描绿色/便携版及快捷方式指向软件");
             _swWinGet = AddToggle(_cardPolicy, "调用 WinGet 补充扫描（如已安装 winget）");
             _swSizes = AddToggle(_cardPolicy, "自动估算注册表缺失占用体积的安装目录大小");
-            _swJunkFolders = AddToggle(_cardPolicy, "垃圾扫描：检测孤儿残留目录与长期闲置空文件夹");
+            _swJunkFolders = AddToggle(_cardPolicy, "垃圾扫描：检测孤儿残留目录（AppData / Program Files）与空文件夹");
+            _swJunkRegistry = AddToggle(_cardPolicy, "垃圾扫描：检测无效卸载项、App Paths 与软件遗留注册表");
             _swJunkInstallers = AddToggle(_cardPolicy, "垃圾扫描：检测下载/桌面中的旧安装包");
 
             _segThreshold = new MacSegmentedControl();
@@ -1834,6 +1999,7 @@ namespace OmniUninstaller
             _swWinGet.SetInitialChecked(_config.ScanWinGet);
             _swSizes.SetInitialChecked(_config.ComputeMissingSizes);
             _swJunkFolders.SetInitialChecked(_config.JunkScanEmptyAndOrphanFolders);
+            _swJunkRegistry.SetInitialChecked(_config.JunkScanOrphanRegistry);
             _swJunkInstallers.SetInitialChecked(_config.JunkIncludeDownloadsInstallers);
 
             int idx = 1;
@@ -1906,7 +2072,7 @@ namespace OmniUninstaller
             int swW = Math.Max(160, _cardPolicy.ClientSize.Width - pad * 2);
             IosToggleSwitch[] sws = new IosToggleSwitch[]
             {
-                _swHidden, _swStoreSystem, _swPortable, _swWinGet, _swSizes, _swJunkFolders, _swJunkInstallers
+                _swHidden, _swStoreSystem, _swPortable, _swWinGet, _swSizes, _swJunkFolders, _swJunkRegistry, _swJunkInstallers
             };
             for (int i = 0; i < sws.Length; i++)
             {
@@ -2009,6 +2175,7 @@ namespace OmniUninstaller
             _config.ScanWinGet = _swWinGet.Checked;
             _config.ComputeMissingSizes = _swSizes.Checked;
             _config.JunkScanEmptyAndOrphanFolders = _swJunkFolders.Checked;
+            _config.JunkScanOrphanRegistry = _swJunkRegistry.Checked;
             _config.JunkIncludeDownloadsInstallers = _swJunkInstallers.Checked;
 
             int[] thVals = new int[] { 20, 50, 100, 200 };

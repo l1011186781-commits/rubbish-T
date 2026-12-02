@@ -290,7 +290,10 @@ namespace OmniUninstaller
             foreach (LeftoverItem it in _leftovers)
             {
                 ListViewItem lvi = new ListViewItem(it.GetKindLabel());
-                lvi.SubItems.Add(it.Path);
+                string dispPath = it.Kind == LeftoverType.RegistryValue && !string.IsNullOrEmpty(it.ValueName)
+                    ? (it.Path + "  [" + it.ValueName + "]")
+                    : it.Path;
+                lvi.SubItems.Add(dispPath);
                 string note = it.Reason;
                 if (it.SizeBytes > 0)
                     note = note + string.Format(" ({0:F1} MB)", it.SizeBytes / (1024.0 * 1024.0));

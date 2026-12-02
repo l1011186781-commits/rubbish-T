@@ -26,10 +26,11 @@ namespace OmniUninstaller
         public static JunkCleanResult CleanItems(
             List<JunkItem> items,
             bool moveUserItemsToRecycleBin,
-            IntPtr ownerHwnd)
+            IntPtr ownerHwnd,
+            Action<int, int, string> progressCallback = null)
         {
             List<JunkItem> denied;
-            JunkCleanResult res = CleanItemsDirect(items, moveUserItemsToRecycleBin, ownerHwnd, out denied);
+            JunkCleanResult res = CleanItemsDirect(items, moveUserItemsToRecycleBin, ownerHwnd, out denied, progressCallback);
 
             if (denied.Count > 0 && !LeftoverScanner.IsRunningAsAdmin())
             {
@@ -57,20 +58,58 @@ namespace OmniUninstaller
             List<JunkItem> items,
             bool moveUserItemsToRecycleBin,
             IntPtr ownerHwnd,
-            out List<JunkItem> accessDeniedItems)
+            out List<JunkItem> accessDeniedItems,
+            Action<int, int, string> progressCallback = null)
         {
             JunkCleanResult res = new JunkCleanResult();
             accessDeniedItems = new List<JunkItem>();
             if (items == null || items.Count == 0)
                 return res;
 
+            // Back up any registry keys before deleting registry junk items
+            List<string> regKeysToBackup = new List<string>();
+            HashSet<string> regSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            int totalChecked = 0;
+            foreach (JunkItem it in items)
+            {
+                if (it != null && it.Checked)
+                {
+                    totalChecked++;
+                    if (it.IsRegistry && !string.IsNullOrEmpty(it.Path) && regSeen.Add(it.Path))
+                        regKeysToBackup.Add(it.Path);
+                }
+            }
+            if (regKeysToBackup.Count > 0)
+                LeftoverScanner.BackupRegistryKeys(regKeysToBackup);
+
+            Stopwatch throttleSw = Stopwatch.StartNew();
+            long lastNotifyMs = -1000;
+            int processedIdx = 0;
+
             foreach (JunkItem it in items)
             {
                 if (it == null || !it.Checked)
                     continue;
 
+                processedIdx++;
+                if (progressCallback != null)
+                {
+                    long elapsed = throttleSw.ElapsedMilliseconds;
+                    if (elapsed - lastNotifyMs >= 100 || processedIdx == totalChecked)
+                    {
+                        lastNotifyMs = elapsed;
+                        progressCallback(processedIdx, totalChecked, it.Name);
+                    }
+                }
+
                 try
                 {
+                    if (it.IsRegistry)
+                    {
+                        CleanRegistryJunkItem(it, res, accessDeniedItems);
+                        continue;
+                    }
+
                     if (it.IsRecycleBin)
                     {
                         int hr;
@@ -149,14 +188,19 @@ namespace OmniUninstaller
                                 {
                                     try
                                     {
-                                        int dummyF, dummyD;
-                                        long dirBytes;
-                                        DateTime dt;
-                                        PathHelper.CalculateDirectoryStatsRaw(targetDir, 5000, out dummyF, out dummyD, out dirBytes, out dt);
+                                        // Avoid redundant directory re-walk when size was already measured during scan
+                                        int dummyF = dirBatch.Count == 1 ? Math.Max(1, it.FileCount) : 1;
+                                        long dirBytes = dirBatch.Count == 1 ? it.SizeBytes : 0;
+                                        if (dirBytes <= 0 && dirBatch.Count > 1)
+                                        {
+                                            int dummyD;
+                                            DateTime dt;
+                                            PathHelper.CalculateDirectoryStatsRaw(targetDir, 1500, out dummyF, out dummyD, out dirBytes, out dt);
+                                        }
                                         FileSystem.DeleteDirectory(targetDir, UIOption.OnlyErrorDialogs, RecycleOption.SendToRecycleBin);
                                         anyItemProcessed = true;
                                         totalRemovedFiles += Math.Max(1, dummyF);
-                                        totalFreedBytes += Math.Max(dirBytes, dirBatch.Count == 1 ? it.SizeBytes : 0);
+                                        totalFreedBytes += dirBytes;
                                     }
                                     catch (UnauthorizedAccessException)
                                     {
@@ -293,33 +337,31 @@ namespace OmniUninstaller
             ref int skippedLocked,
             ref bool hadDenied)
         {
-            if (string.IsNullOrEmpty(dirPath) || !Directory.Exists(dirPath))
+            if (string.IsNullOrEmpty(dirPath))
                 return;
+
+            List<PathHelper.FastFileEntry> files;
+            List<string> subDirs;
+            bool isReparse;
+            if (!PathHelper.EnumerateImmediateEntriesFast(dirPath, out files, out subDirs, out isReparse))
+            {
+                if (!isReparse && Directory.Exists(dirPath))
+                    hadDenied = true;
+                return;
+            }
 
             try
             {
-                FileAttributes rootAttr = File.GetAttributes(dirPath);
-                if ((rootAttr & FileAttributes.ReparsePoint) != 0)
-                    return; // Never traverse into junctions or symlinks
-            }
-            catch
-            {
-                return;
-            }
-
-            try
-            {
-                foreach (string f in Directory.GetFiles(dirPath))
+                for (int i = 0; i < files.Count; i++)
                 {
+                    PathHelper.FastFileEntry fe = files[i];
                     try
                     {
-                        FileAttributes fa = File.GetAttributes(f);
-                        if ((fa & FileAttributes.ReadOnly) != 0)
-                            File.SetAttributes(f, fa & ~FileAttributes.ReadOnly);
-                        long len = new FileInfo(f).Length;
-                        File.Delete(f);
+                        if (PathHelper.IsReadOnlyAttribute(fe.Attributes))
+                            File.SetAttributes(fe.FullPath, File.GetAttributes(fe.FullPath) & ~FileAttributes.ReadOnly);
+                        File.Delete(fe.FullPath);
                         removedFiles++;
-                        freedBytes += len;
+                        freedBytes += fe.SizeBytes;
                     }
                     catch (UnauthorizedAccessException)
                     {
@@ -336,9 +378,9 @@ namespace OmniUninstaller
                     }
                 }
 
-                foreach (string sub in Directory.GetDirectories(dirPath))
+                for (int i = 0; i < subDirs.Count; i++)
                 {
-                    DeleteDirectoryContentsGracefully(sub, true, ref removedFiles, ref freedBytes, ref skippedLocked, ref hadDenied);
+                    DeleteDirectoryContentsGracefully(subDirs[i], true, ref removedFiles, ref freedBytes, ref skippedLocked, ref hadDenied);
                 }
 
                 if (removeRootWhenEmpty)
@@ -415,6 +457,73 @@ namespace OmniUninstaller
                 catch { }
             }
             return null;
+        }
+
+        private static void CleanRegistryJunkItem(JunkItem it, JunkCleanResult res, List<JunkItem> deniedList)
+        {
+            if (string.IsNullOrEmpty(it.Path))
+                return;
+
+            // Grouped values under one parent registry key (e.g. MuiCache, Compatibility Assistant Store)
+            if (!string.IsNullOrEmpty(it.RegistryValueName))
+            {
+                List<string> values = new List<string>();
+                values.Add(it.RegistryValueName);
+                if (it.AdditionalPaths != null)
+                {
+                    foreach (string v in it.AdditionalPaths)
+                    {
+                        if (!string.IsNullOrEmpty(v))
+                            values.Add(v);
+                    }
+                }
+
+                int removed = 0;
+                bool anyDenied = false;
+                string lastErr = "";
+                foreach (string valName in values)
+                {
+                    string err;
+                    bool denied;
+                    if (LeftoverScanner.DeleteRegistryValue(it.Path, valName, out err, out denied))
+                    {
+                        removed++;
+                    }
+                    else
+                    {
+                        if (denied) anyDenied = true;
+                        if (!string.IsNullOrEmpty(err)) lastErr = err;
+                    }
+                }
+
+                if (removed > 0)
+                {
+                    res.DeletedItemsCount++;
+                    res.DeletedFilesCount += removed;
+                }
+                if (anyDenied && removed == 0 && !LeftoverScanner.IsRunningAsAdmin())
+                    deniedList.Add(it);
+                else if (removed == 0 && !string.IsNullOrEmpty(lastErr))
+                    res.Errors.Add(lastErr);
+                return;
+            }
+
+            // Entire orphaned registry subkey
+            string kErr;
+            bool kDenied;
+            if (LeftoverScanner.DeleteRegistryKey(it.Path, out kErr, out kDenied))
+            {
+                res.DeletedItemsCount++;
+                res.DeletedFilesCount += Math.Max(1, it.FileCount);
+            }
+            else if (kDenied && !LeftoverScanner.IsRunningAsAdmin())
+            {
+                deniedList.Add(it);
+            }
+            else if (!string.IsNullOrEmpty(kErr))
+            {
+                res.Errors.Add(kErr);
+            }
         }
     }
 }

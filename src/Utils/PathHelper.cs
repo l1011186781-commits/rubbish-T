@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace OmniUninstaller
 {
@@ -496,6 +497,201 @@ namespace OmniUninstaller
                     FindClose(handle);
                 }
             }
+        }
+
+        private static readonly Regex ArchTagRegex = new Regex(
+            @"\s*[\(\[]?\s*(x64|x86|amd64|arm64|64-?bit|32-?bit|win64|win32|user|edition)\s*[\)\]]?",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        private static readonly Regex TrailingVersionRegex = new Regex(
+            @"[\s\-_]+v?\d+(?:\.\d+){0,4}(?:[\-_a-z0-9]*)?$",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        private static readonly Regex LegalSuffixRegex = new Regex(
+            @"(?:,?\s*(?:inc\.?|incorporated|ltd\.?|limited|corp\.?|corporation|co\.,?\s*ltd\.?|llc|gmbh|s\.a\.|pty\.?\s*ltd\.?))+$",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        private static readonly Regex LocalDrivePathRegex = new Regex(
+            @"(?<p>[A-Za-z]:\\(?:[^""<>|\r\n*?])+)",
+            RegexOptions.Compiled);
+
+        /// <summary>
+        /// Normalizes a software display name by removing architecture tags and trailing version numbers.
+        /// </summary>
+        public static string NormalizeAppStem(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                return "";
+            string s = raw.Trim();
+            for (int i = 0; i < 3; i++)
+            {
+                string next = ArchTagRegex.Replace(s, "").Trim();
+                next = TrailingVersionRegex.Replace(next, "").Trim();
+                next = next.TrimEnd('-', '_', '.', ' ');
+                if (string.Equals(next, s, StringComparison.Ordinal))
+                    break;
+                s = next;
+            }
+            return s;
+        }
+
+        /// <summary>
+        /// Strips common corporate legal suffixes from publisher names.
+        /// </summary>
+        public static string StripCompanyLegalSuffix(string publisher)
+        {
+            if (string.IsNullOrWhiteSpace(publisher))
+                return "";
+            string s = publisher.Trim();
+            string cleaned = LegalSuffixRegex.Replace(s, "").Trim();
+            return cleaned.TrimEnd(',', '.', ' ');
+        }
+
+        /// <summary>
+        /// Extracts an explicit local drive file or directory path (e.g. C:\...) from a registry command or value string.
+        /// </summary>
+        public static string ExtractExplicitLocalPath(string rawValue)
+        {
+            if (string.IsNullOrWhiteSpace(rawValue))
+                return "";
+            string expanded = Environment.ExpandEnvironmentVariables(rawValue.Trim());
+            if (expanded.IndexOf("://", StringComparison.Ordinal) >= 0)
+                return "";
+
+            string exe;
+            string args;
+            if (SplitCommandLine(expanded, out exe, out args))
+            {
+                string normExe = NormalizePath(exe);
+                if (IsConcreteDrivePath(normExe))
+                    return normExe;
+            }
+
+            string iconPath;
+            int iconIdx;
+            ParseDisplayIcon(expanded, out iconPath, out iconIdx);
+            string normIcon = NormalizePath(iconPath);
+            if (IsConcreteDrivePath(normIcon))
+                return normIcon;
+
+            Match m = LocalDrivePathRegex.Match(expanded);
+            if (m.Success)
+            {
+                string candidate = NormalizePath(m.Groups["p"].Value);
+                if (IsConcreteDrivePath(candidate))
+                    return candidate;
+            }
+            return "";
+        }
+
+        internal struct FastFileEntry
+        {
+            public string FullPath;
+            public string Name;
+            public long SizeBytes;
+            public DateTime LastWriteUtc;
+            public uint Attributes;
+        }
+
+        private const int FILE_ATTRIBUTE_READONLY = 0x1;
+
+        /// <summary>
+        /// Single-pass Win32 enumeration returning immediate files (with size, attributes, timestamp) and non-reparse subdirectories.
+        /// Eliminates per-file FileInfo / GetAttributes syscalls.
+        /// </summary>
+        internal static bool EnumerateImmediateEntriesFast(
+            string dirPath,
+            out List<FastFileEntry> files,
+            out List<string> subDirs,
+            out bool isReparseRoot)
+        {
+            files = new List<FastFileEntry>();
+            subDirs = new List<string>();
+            isReparseRoot = false;
+            if (string.IsNullOrEmpty(dirPath))
+                return false;
+
+            try
+            {
+                if ((File.GetAttributes(dirPath) & FileAttributes.ReparsePoint) != 0)
+                {
+                    isReparseRoot = true;
+                    return false;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+
+            string pattern = dirPath.EndsWith("\\", StringComparison.Ordinal) ? (dirPath + "*") : (dirPath + "\\*");
+            WIN32_FIND_DATA fd;
+            IntPtr handle = FindFirstFileEx(
+                pattern,
+                FindExInfoBasic,
+                out fd,
+                FindExSearchNameMatch,
+                IntPtr.Zero,
+                FIND_FIRST_EX_LARGE_FETCH);
+
+            IntPtr invalid = new IntPtr(-1);
+            if (handle == invalid || handle == IntPtr.Zero)
+                return false;
+
+            try
+            {
+                do
+                {
+                    string name = fd.cFileName;
+                    if (name == "." || name == "..")
+                        continue;
+
+                    string full = dirPath.EndsWith("\\", StringComparison.Ordinal) ? (dirPath + name) : (dirPath + "\\" + name);
+                    if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
+                    {
+                        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0)
+                            subDirs.Add(full);
+                    }
+                    else
+                    {
+                        ulong size = ((ulong)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
+                        long ft = (((long)fd.ftLastWriteTime.dwHighDateTime) << 32) | (uint)fd.ftLastWriteTime.dwLowDateTime;
+                        DateTime lw = DateTime.MinValue;
+                        if (ft > 0)
+                        {
+                            try { lw = DateTime.FromFileTimeUtc(ft); } catch { }
+                        }
+                        files.Add(new FastFileEntry
+                        {
+                            FullPath = full,
+                            Name = name,
+                            SizeBytes = (long)size,
+                            LastWriteUtc = lw,
+                            Attributes = fd.dwFileAttributes
+                        });
+                    }
+                }
+                while (FindNextFile(handle, out fd));
+                return true;
+            }
+            finally
+            {
+                FindClose(handle);
+            }
+        }
+
+        public static bool IsReadOnlyAttribute(uint attributes)
+        {
+            return (attributes & FILE_ATTRIBUTE_READONLY) != 0;
+        }
+
+        public static bool IsConcreteDrivePath(string path)
+        {
+            return !string.IsNullOrEmpty(path) &&
+                   path.Length > 3 &&
+                   ((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) &&
+                   path[1] == ':' &&
+                   path[2] == '\\';
         }
     }
 }

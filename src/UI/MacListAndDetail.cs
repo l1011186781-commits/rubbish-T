@@ -173,24 +173,31 @@ namespace OmniUninstaller
                 _scrollFadeTimer.Start();
         }
 
+        private void InvalidateScrollbar(float scale)
+        {
+            int w = DesignTokens.Scale(scale, 18);
+            Invalidate(new Rectangle(Math.Max(0, ClientSize.Width - w), 0, w, ClientSize.Height));
+        }
+
         private void OnScrollFadeTick(object sender, EventArgs e)
         {
             bool keepVisible = _draggingScrollbar || _scrollbarHovered ||
                 (DateTime.UtcNow - _lastScrollTime).TotalMilliseconds < 900;
             float target = keepVisible ? 1f : 0f;
             float step = keepVisible ? 0.25f : 0.10f;
+            float scale = DesignTokens.GetDpiScale(this);
 
             if (Math.Abs(_scrollbarOpacity - target) > 0.02f)
             {
                 _scrollbarOpacity = _scrollbarOpacity < target
                     ? Math.Min(1f, _scrollbarOpacity + step)
                     : Math.Max(0f, _scrollbarOpacity - step);
-                Invalidate();
+                InvalidateScrollbar(scale);
             }
             else
             {
                 _scrollbarOpacity = target;
-                Invalidate();
+                InvalidateScrollbar(scale);
                 if (!keepVisible && _scrollbarOpacity <= 0.01f)
                     _scrollFadeTimer.Stop();
             }
@@ -704,35 +711,35 @@ namespace OmniUninstaller
                         int lastRow = Math.Min(_items.Count - 1, (int)((clipBottom - hdrRect.Bottom + _scrollY) / rowH) + 1);
                         int iconSize = DesignTokens.Scale(scale, 16);
 
-                        for (int r = firstRow; r <= lastRow; r++)
+                        using (Pen rdiv = new Pen(pal.Hairline, 1f))
+                        using (Pen selBorder = new Pen(pal.TableRowSelectedBorder, 1f))
                         {
-                            SoftwareItem it = _items[r];
-                            float y = hdrRect.Bottom + (r * rowH - _scrollY);
-                            RectangleF rowRect = new RectangleF(card.X + 5 * scale, y + 1, card.Width - 10 * scale, rowH - 2);
+                            SolidBrush selBrush = DesignTokens.GetCachedBrush(pal.TableRowSelected);
+                            SolidBrush hovBrush = DesignTokens.GetCachedBrush(pal.TableRowHover);
 
-                            if (r == _selectedIndex)
+                            for (int r = firstRow; r <= lastRow; r++)
                             {
-                                using (GraphicsPath rp = DesignTokens.CreateRoundedRect(rowRect, 6f * scale))
-                                using (SolidBrush sb = new SolidBrush(pal.TableRowSelected))
-                                using (Pen sp = new Pen(pal.TableRowSelectedBorder, 1f))
-                                {
-                                    g.FillPath(sb, rp);
-                                    g.DrawPath(sp, rp);
-                                }
-                            }
-                            else if (r == _hoverIndex)
-                            {
-                                using (GraphicsPath rp = DesignTokens.CreateRoundedRect(rowRect, 6f * scale))
-                                using (SolidBrush hb2 = new SolidBrush(pal.TableRowHover))
-                                {
-                                    g.FillPath(hb2, rp);
-                                }
-                            }
+                                SoftwareItem it = _items[r];
+                                float y = hdrRect.Bottom + (r * rowH - _scrollY);
+                                RectangleF rowRect = new RectangleF(card.X + 5 * scale, y + 1, card.Width - 10 * scale, rowH - 2);
 
-                            using (Pen rdiv = new Pen(pal.Hairline, 1f))
-                            {
+                                if (r == _selectedIndex)
+                                {
+                                    using (GraphicsPath rp = DesignTokens.CreateRoundedRect(rowRect, 6f * scale))
+                                    {
+                                        g.FillPath(selBrush, rp);
+                                        g.DrawPath(selBorder, rp);
+                                    }
+                                }
+                                else if (r == _hoverIndex)
+                                {
+                                    using (GraphicsPath rp = DesignTokens.CreateRoundedRect(rowRect, 6f * scale))
+                                    {
+                                        g.FillPath(hovBrush, rp);
+                                    }
+                                }
+
                                 g.DrawLine(rdiv, card.X + 10 * scale, y + rowH, card.Right - 10 * scale, y + rowH);
-                            }
 
                             int cx = (int)card.X - _scrollX;
                             for (int c = 0; c < _columns.Length; c++)
@@ -754,11 +761,14 @@ namespace OmniUninstaller
                                 Font cf = _columns[c].IsMono ? monoFont : (c == 0 ? bodyBold : secFont);
 
                                 RectangleF cr = new RectangleF(textLeft, y, textW, rowH);
-                                using (StringFormat sf = new StringFormat { Alignment = _columns[c].Alignment, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
-                                {
-                                    DesignTokens.DrawText(g, val, cf, cc, cr, sf);
-                                }
+                                StringFormat cellSf = _columns[c].Alignment == StringAlignment.Far
+                                    ? DesignTokens.SfFarCenterNoWrap
+                                    : (_columns[c].Alignment == StringAlignment.Center
+                                        ? DesignTokens.SfCenterCenterNoWrap
+                                        : DesignTokens.SfNearCenterNoWrapEllipsis);
+                                DesignTokens.DrawText(g, val, cf, cc, cr, cellSf);
                                 cx += cw;
+                            }
                             }
                         }
                     }

@@ -133,16 +133,25 @@ namespace OmniUninstaller
         Directory,
         File,
         Shortcut,
-        RegistryKey
+        RegistryKey,
+        RegistryValue
     }
 
     public class LeftoverItem
     {
         public LeftoverType Kind { get; set; }
         public string Path { get; set; }
+        public string ValueName { get; set; }
         public string Reason { get; set; }
         public bool SelectedByDefault { get; set; }
         public long SizeBytes { get; set; }
+
+        public LeftoverItem()
+        {
+            Path = "";
+            ValueName = "";
+            Reason = "";
+        }
 
         public string GetKindLabel()
         {
@@ -156,6 +165,8 @@ namespace OmniUninstaller
                     return "失效快捷方式";
                 case LeftoverType.RegistryKey:
                     return "注册表项";
+                case LeftoverType.RegistryValue:
+                    return "注册表键值";
                 default:
                     return "其他";
             }
@@ -171,6 +182,8 @@ namespace OmniUninstaller
         public bool ComputeMissingSizes { get; set; }
         public bool JunkIncludeDownloadsInstallers { get; set; }
         public bool JunkScanEmptyAndOrphanFolders { get; set; }
+        public bool JunkScanOrphanRegistry { get; set; }
+        public int ConfigVersion { get; set; }
         public int JunkLargeFileThresholdMB { get; set; }
         public List<string> CustomFolders { get; set; }
         public List<string> JunkWhitelist { get; set; }
@@ -184,6 +197,8 @@ namespace OmniUninstaller
             ComputeMissingSizes = true;
             JunkIncludeDownloadsInstallers = true;
             JunkScanEmptyAndOrphanFolders = true;
+            JunkScanOrphanRegistry = true;
+            ConfigVersion = 2;
             JunkLargeFileThresholdMB = 50;
             CustomFolders = new List<string>();
             JunkWhitelist = new List<string>();
@@ -232,6 +247,11 @@ namespace OmniUninstaller
                             cfg.JunkWhitelist = new List<string>();
                         if (cfg.JunkLargeFileThresholdMB <= 0)
                             cfg.JunkLargeFileThresholdMB = 50;
+                        if (cfg.ConfigVersion < 2)
+                        {
+                            cfg.ConfigVersion = 2;
+                            cfg.JunkScanOrphanRegistry = true;
+                        }
                         return cfg;
                     }
                 }
@@ -362,6 +382,7 @@ namespace OmniUninstaller
         WindowsCache,
         AppAndBrowserCache,
         UselessFolders,
+        RegistryJunk,
         LargeJunkStorage
     }
 
@@ -379,6 +400,8 @@ namespace OmniUninstaller
         public string Path { get; set; }
         public List<string> AdditionalPaths { get; set; }
         public bool IsDirectory { get; set; }
+        public bool IsRegistry { get; set; }
+        public string RegistryValueName { get; set; }
         public bool IsRecycleBin { get; set; }
         public bool WildcardMatch { get; set; }
         public string FilePattern { get; set; }
@@ -402,6 +425,7 @@ namespace OmniUninstaller
             Name = "";
             Path = "";
             AdditionalPaths = new List<string>();
+            RegistryValueName = "";
             FilePattern = "";
             LastModified = "";
             Description = "";
@@ -416,6 +440,7 @@ namespace OmniUninstaller
                 case JunkCategory.WindowsCache: return "Windows 缓存";
                 case JunkCategory.AppAndBrowserCache: return "应用与浏览器缓存";
                 case JunkCategory.UselessFolders: return "无用文件夹/空目录";
+                case JunkCategory.RegistryJunk: return "注册表孤儿残留";
                 case JunkCategory.LargeJunkStorage: return "大体积无用存储";
                 default: return "其他垃圾";
             }
@@ -450,6 +475,8 @@ namespace OmniUninstaller
 
         public string GetFormattedSize()
         {
+            if (IsRegistry)
+                return string.Format("{0} 项注册表", Math.Max(1, FileCount));
             if (SizeBytes <= 0 && IsDirectory && FileCount == 0)
                 return "0 KB (空)";
             return FormatBytes(SizeBytes);
@@ -462,6 +489,7 @@ namespace OmniUninstaller
                 _cachedSearchText = (
                     (Name ?? "") + "\n" +
                     (Path ?? "") + "\n" +
+                    (RegistryValueName ?? "") + "\n" +
                     (AdditionalPaths != null ? string.Join("\n", AdditionalPaths.ToArray()) : "") + "\n" +
                     GetCategoryLabel() + "\n" +
                     GetRiskLabel() + "\n" +
@@ -483,6 +511,7 @@ namespace OmniUninstaller
         public long AppCacheBytes { get; set; }
         public int UselessFolderCount { get; set; }
         public long UselessFolderBytes { get; set; }
+        public int RegistryJunkCount { get; set; }
         public int LargeStorageCount { get; set; }
         public long LargeStorageBytes { get; set; }
         public long ElapsedMs { get; set; }

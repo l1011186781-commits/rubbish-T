@@ -79,18 +79,31 @@ namespace OmniUninstaller
                 }
             }
 
-            // 2. AppData (Roaming / Local / LocalLow) & ProgramData exact matches
+            // 2. AppData (Roaming / Local / LocalLow), ProgramData, Programs, InstallParents, Temp & Documents
             List<string> candidateNames = BuildCandidateFolderNames(item);
             string localLow = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "AppData", "LocalLow");
+            string roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string progData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+            string localPrograms = Path.Combine(localApp, "Programs");
+            string myDocs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            string tempDir = PathHelper.NormalizePath(Path.GetTempPath());
+
             string[] appDataRoots = new string[]
             {
-                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                roaming,
+                localApp,
                 localLow,
-                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData)
+                progData,
+                localPrograms
             };
 
-            string safePublisher = IsSafeCandidateName(item.Publisher) ? item.Publisher.Trim() : "";
+            List<string> publisherCandidates = new List<string>();
+            if (IsSafeCandidateName(item.Publisher))
+                publisherCandidates.Add(item.Publisher.Trim());
+            string strippedPub = PathHelper.StripCompanyLegalSuffix(item.Publisher);
+            if (IsSafeCandidateName(strippedPub) && !publisherCandidates.Contains(strippedPub))
+                publisherCandidates.Add(strippedPub);
 
             foreach (string root in appDataRoots)
             {
@@ -99,13 +112,57 @@ namespace OmniUninstaller
 
                 foreach (string cand in candidateNames)
                 {
-                    AddDirectoryIfExists(Path.Combine(root, cand), "应用数据/缓存目录 (" + cand + ")", seenPaths, list);
+                    AddDirectoryIfExists(Path.Combine(root, cand), "应用数据/缓存目录 (" + cand + ")", false, seenPaths, list);
 
-                    if (!string.IsNullOrEmpty(safePublisher) && !string.Equals(safePublisher, cand, StringComparison.OrdinalIgnoreCase))
+                    foreach (string pub in publisherCandidates)
                     {
-                        AddDirectoryIfExists(Path.Combine(root, safePublisher, cand),
-                            "厂商子目录缓存 (" + safePublisher + "\\" + cand + ")", seenPaths, list);
+                        if (!string.Equals(pub, cand, StringComparison.OrdinalIgnoreCase))
+                        {
+                            AddDirectoryIfExists(Path.Combine(root, pub, cand),
+                                "厂商子目录缓存 (" + pub + "\\" + cand + ")", false, seenPaths, list);
+                        }
                     }
+                }
+
+                // Prefix / variant matching inside AppData/ProgramData (e.g. "Bandizip_cache", "App-updater")
+                ScanPrefixMatchedSubfolders(root, candidateNames, "关联残留目录 (模糊匹配)", false, seenPaths, list);
+            }
+
+            // Check Documents (strictly exact match only, never pre-checked)
+            if (!string.IsNullOrEmpty(myDocs) && Directory.Exists(myDocs))
+            {
+                foreach (string cand in candidateNames)
+                {
+                    if (cand.Length >= 5)
+                        AddDirectoryIfExists(Path.Combine(myDocs, cand), "文档中的软件配置目录 (请确认后清理)", false, seenPaths, list);
+                }
+            }
+
+            // Check Program Files & User Temp for leftover folders with candidate name
+            string pf64 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            string pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+            string[] programRoots = new string[] { pf64, pf86 };
+            foreach (string pr in programRoots)
+            {
+                if (string.IsNullOrEmpty(pr) || !Directory.Exists(pr))
+                    continue;
+                foreach (string cand in candidateNames)
+                {
+                    AddDirectoryIfExists(Path.Combine(pr, cand), "程序安装残留目录 (" + cand + ")", false, seenPaths, list);
+                    foreach (string pub in publisherCandidates)
+                    {
+                        if (!string.Equals(pub, cand, StringComparison.OrdinalIgnoreCase))
+                            AddDirectoryIfExists(Path.Combine(pr, pub, cand), "厂商安装残留目录 (" + pub + "\\" + cand + ")", false, seenPaths, list);
+                    }
+                }
+            }
+
+            if (!string.IsNullOrEmpty(tempDir) && Directory.Exists(tempDir))
+            {
+                foreach (string cand in candidateNames)
+                {
+                    if (cand.Length >= 5)
+                        AddDirectoryIfExists(Path.Combine(tempDir, cand), "临时目录遗留文件夹 (" + cand + ")", true, seenPaths, list);
                 }
             }
 
@@ -174,19 +231,61 @@ namespace OmniUninstaller
                     AddMatchingMsiUserDataKeys(packed, seenPaths, list);
             }
 
-            // 6. Software\<AppName> config keys (unchecked by default for safety)
+            // 6. Software\<AppName> and Software\<Publisher>\<AppName> config keys (unchecked by default for safety)
             foreach (string cand in candidateNames)
             {
                 AddConfigRegistryKeyIfExists("HKEY_CURRENT_USER\\Software\\" + cand, "当前用户配置注册表", seenPaths, list);
                 AddConfigRegistryKeyIfExists("HKEY_LOCAL_MACHINE\\SOFTWARE\\" + cand, "本机配置注册表", seenPaths, list);
                 if (Environment.Is64BitOperatingSystem)
                     AddConfigRegistryKeyIfExists("HKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432Node\\" + cand, "32位本机配置注册表", seenPaths, list);
+
+                foreach (string pub in publisherCandidates)
+                {
+                    if (!string.Equals(pub, cand, StringComparison.OrdinalIgnoreCase))
+                    {
+                        AddConfigRegistryKeyIfExists("HKEY_CURRENT_USER\\Software\\" + pub + "\\" + cand, "厂商用户配置注册表", seenPaths, list);
+                        AddConfigRegistryKeyIfExists("HKEY_LOCAL_MACHINE\\SOFTWARE\\" + pub + "\\" + cand, "厂商本机配置注册表", seenPaths, list);
+                        if (Environment.Is64BitOperatingSystem)
+                            AddConfigRegistryKeyIfExists("HKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432Node\\" + pub + "\\" + cand, "厂商32位配置注册表", seenPaths, list);
+                    }
+                }
+            }
+
+            // 7. App Paths & Classes\Applications\*.exe
+            string exeFileName = !string.IsNullOrEmpty(normExe) ? Path.GetFileName(normExe) : "";
+            if (!string.IsNullOrEmpty(exeFileName) && exeFileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && !PathHelper.IsGenericSystemLauncher(exeFileName))
+            {
+                CheckAppPathRegistry("HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\" + exeFileName,
+                    normInstall, normExe, "系统 App Paths 路径注册", seenPaths, list);
+                if (Environment.Is64BitOperatingSystem)
+                    CheckAppPathRegistry("HKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\App Paths\\" + exeFileName,
+                        normInstall, normExe, "32位 App Paths 路径注册", seenPaths, list);
+                CheckAppPathRegistry("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\" + exeFileName,
+                    normInstall, normExe, "当前用户 App Paths 路径注册", seenPaths, list);
+                CheckClassesApplicationRegistry("HKEY_CURRENT_USER\\Software\\Classes\\Applications\\" + exeFileName,
+                    normInstall, normExe, "文件关联 Applications 注册表", seenPaths, list);
+            }
+
+            // 8. Run / MuiCache / Compatibility Assistant Store values referencing this software's install directory or exe
+            if (!string.IsNullOrEmpty(normInstall) || !string.IsNullOrEmpty(normExe))
+            {
+                ScanSharedRegistryValues("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                    normInstall, normExe, false, "无效开机自启动键值", true, seenPaths, list);
+                ScanSharedRegistryValues("HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run",
+                    normInstall, normExe, false, "本机开机自启动键值", true, seenPaths, list);
+                if (Environment.Is64BitOperatingSystem)
+                    ScanSharedRegistryValues("HKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run",
+                        normInstall, normExe, false, "32位开机自启动键值", true, seenPaths, list);
+                ScanSharedRegistryValues("HKEY_CURRENT_USER\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\MuiCache",
+                    normInstall, normExe, true, "程序 MUI 名称缓存键值", true, seenPaths, list);
+                ScanSharedRegistryValues("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Compatibility Assistant\\Store",
+                    normInstall, normExe, true, "兼容性助手执行记录键值", true, seenPaths, list);
             }
 
             return list;
         }
 
-        private static void AddDirectoryIfExists(string rawDir, string reason, HashSet<string> seenPaths, List<LeftoverItem> list)
+        private static void AddDirectoryIfExists(string rawDir, string reason, bool selectedByDefault, HashSet<string> seenPaths, List<LeftoverItem> list)
         {
             string checkDir = PathHelper.NormalizePath(rawDir);
             if (!string.IsNullOrEmpty(checkDir) &&
@@ -199,10 +298,195 @@ namespace OmniUninstaller
                 dItem.Kind = LeftoverType.Directory;
                 dItem.Path = checkDir;
                 dItem.Reason = reason;
-                dItem.SelectedByDefault = false;
+                dItem.SelectedByDefault = selectedByDefault;
                 dItem.SizeBytes = PathHelper.CalculateDirectorySizeKB(checkDir, 3000) * 1024;
                 list.Add(dItem);
             }
+        }
+
+        private static void ScanPrefixMatchedSubfolders(
+            string root,
+            List<string> candidateNames,
+            string reason,
+            bool selectedByDefault,
+            HashSet<string> seenPaths,
+            List<LeftoverItem> list)
+        {
+            try
+            {
+                foreach (string sub in Directory.GetDirectories(root))
+                {
+                    string norm = PathHelper.NormalizePath(sub);
+                    if (seenPaths.Contains(norm) || PathHelper.IsProtectedSystemDirectory(norm))
+                        continue;
+                    string fn = Path.GetFileName(norm);
+                    if (string.IsNullOrEmpty(fn) || GenericFolderBlacklist.Contains(fn))
+                        continue;
+
+                    foreach (string cand in candidateNames)
+                    {
+                        if (cand.Length < 5)
+                            continue;
+                        if (fn.Length > cand.Length &&
+                            fn.StartsWith(cand, StringComparison.OrdinalIgnoreCase))
+                        {
+                            char sep = fn[cand.Length];
+                            if (sep == ' ' || sep == '-' || sep == '_' || sep == '.')
+                            {
+                                AddDirectoryIfExists(norm, reason + " (" + fn + ")", selectedByDefault, seenPaths, list);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private static void CheckAppPathRegistry(string fullKeyPath, string normInstall, string normExe, string reason, HashSet<string> seenPaths, List<LeftoverItem> list)
+        {
+            if (seenPaths.Contains(fullKeyPath))
+                return;
+            RegistryHive hive;
+            string subKey;
+            if (!ParseRegistryPath(fullKeyPath, out hive, out subKey))
+                return;
+
+            RegistryView view = subKey.IndexOf("WOW6432Node", StringComparison.OrdinalIgnoreCase) >= 0
+                ? RegistryView.Registry64
+                : RegistryView.Registry64;
+            try
+            {
+                using (RegistryKey baseKey = RegistryKey.OpenBaseKey(hive, view))
+                using (RegistryKey k = baseKey.OpenSubKey(subKey, false))
+                {
+                    if (k == null) return;
+                    object defVal = k.GetValue("");
+                    object pathVal = k.GetValue("Path");
+                    string p1 = defVal != null ? PathHelper.ExtractExplicitLocalPath(defVal.ToString()) : "";
+                    string p2 = pathVal != null ? PathHelper.ExtractExplicitLocalPath(pathVal.ToString()) : "";
+                    if (MatchesTargetFootprint(p1, normInstall, normExe) || MatchesTargetFootprint(p2, normInstall, normExe))
+                    {
+                        seenPaths.Add(fullKeyPath);
+                        list.Add(new LeftoverItem
+                        {
+                            Kind = LeftoverType.RegistryKey,
+                            Path = fullKeyPath,
+                            Reason = reason,
+                            SelectedByDefault = true
+                        });
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static void CheckClassesApplicationRegistry(string fullKeyPath, string normInstall, string normExe, string reason, HashSet<string> seenPaths, List<LeftoverItem> list)
+        {
+            if (seenPaths.Contains(fullKeyPath))
+                return;
+            RegistryHive hive;
+            string subKey;
+            if (!ParseRegistryPath(fullKeyPath, out hive, out subKey))
+                return;
+            try
+            {
+                using (RegistryKey baseKey = RegistryKey.OpenBaseKey(hive, RegistryView.Registry64))
+                using (RegistryKey k = baseKey.OpenSubKey(subKey + @"\shell\open\command", false))
+                {
+                    if (k == null) return;
+                    object defVal = k.GetValue("");
+                    string p = defVal != null ? PathHelper.ExtractExplicitLocalPath(defVal.ToString()) : "";
+                    if (MatchesTargetFootprint(p, normInstall, normExe))
+                    {
+                        seenPaths.Add(fullKeyPath);
+                        list.Add(new LeftoverItem
+                        {
+                            Kind = LeftoverType.RegistryKey,
+                            Path = fullKeyPath,
+                            Reason = reason,
+                            SelectedByDefault = false
+                        });
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static void ScanSharedRegistryValues(
+            string fullKeyPath,
+            string normInstall,
+            string normExe,
+            bool matchByValueName,
+            string reason,
+            bool selectedByDefault,
+            HashSet<string> seenPaths,
+            List<LeftoverItem> list)
+        {
+            RegistryHive hive;
+            string subKey;
+            if (!ParseRegistryPath(fullKeyPath, out hive, out subKey))
+                return;
+            RegistryView view = RegistryView.Registry64;
+            try
+            {
+                using (RegistryKey baseKey = RegistryKey.OpenBaseKey(hive, view))
+                using (RegistryKey k = baseKey.OpenSubKey(subKey, false))
+                {
+                    if (k == null) return;
+                    foreach (string valName in k.GetValueNames())
+                    {
+                        if (string.IsNullOrEmpty(valName))
+                            continue;
+                        string candidatePath;
+                        if (matchByValueName)
+                        {
+                            string cleanedName = valName;
+                            int exeIdx = cleanedName.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
+                            if (exeIdx > 0)
+                                cleanedName = cleanedName.Substring(0, exeIdx + 4);
+                            candidatePath = PathHelper.NormalizePath(cleanedName);
+                        }
+                        else
+                        {
+                            object v = k.GetValue(valName);
+                            candidatePath = v != null ? PathHelper.ExtractExplicitLocalPath(v.ToString()) : "";
+                        }
+
+                        if (!MatchesTargetFootprint(candidatePath, normInstall, normExe))
+                            continue;
+
+                        string dedupKey = fullKeyPath + "::" + valName;
+                        if (!seenPaths.Add(dedupKey))
+                            continue;
+
+                        list.Add(new LeftoverItem
+                        {
+                            Kind = LeftoverType.RegistryValue,
+                            Path = fullKeyPath,
+                            ValueName = valName,
+                            Reason = reason + " (" + valName + ")",
+                            SelectedByDefault = selectedByDefault
+                        });
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static bool MatchesTargetFootprint(string candidatePath, string normInstall, string normExe)
+        {
+            if (string.IsNullOrEmpty(candidatePath) || !PathHelper.IsConcreteDrivePath(candidatePath))
+                return false;
+            if (!string.IsNullOrEmpty(normExe) && string.Equals(candidatePath, normExe, StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (!string.IsNullOrEmpty(normInstall) &&
+                (string.Equals(candidatePath, normInstall, StringComparison.OrdinalIgnoreCase) ||
+                 candidatePath.StartsWith(normInstall + "\\", StringComparison.OrdinalIgnoreCase)))
+                return true;
+            return false;
         }
 
         private static void AddMatchingMsiUserDataKeys(string packedGuid, HashSet<string> seenPaths, List<LeftoverItem> list)
@@ -261,10 +545,32 @@ namespace OmniUninstaller
         {
             List<string> names = new List<string>();
             AddCandidateIfSafe(names, item.Name);
+            AddCandidateIfSafe(names, PathHelper.NormalizeAppStem(item.Name));
             if (!string.IsNullOrEmpty(item.InstallLocation))
-                AddCandidateIfSafe(names, Path.GetFileName(PathHelper.NormalizePath(item.InstallLocation)));
+            {
+                string normLoc = PathHelper.NormalizePath(item.InstallLocation);
+                string leaf = Path.GetFileName(normLoc);
+                AddCandidateIfSafe(names, leaf);
+                AddCandidateIfSafe(names, PathHelper.NormalizeAppStem(leaf));
+            }
             if (!string.IsNullOrEmpty(item.ExecutablePath))
-                AddCandidateIfSafe(names, Path.GetFileNameWithoutExtension(item.ExecutablePath));
+            {
+                string exeStem = Path.GetFileNameWithoutExtension(item.ExecutablePath);
+                AddCandidateIfSafe(names, exeStem);
+                AddCandidateIfSafe(names, PathHelper.NormalizeAppStem(exeStem));
+            }
+            if (!string.IsNullOrEmpty(item.DisplayIconPath))
+            {
+                string ip;
+                int idx;
+                PathHelper.ParseDisplayIcon(item.DisplayIconPath, out ip, out idx);
+                if (!string.IsNullOrEmpty(ip))
+                {
+                    string iconStem = Path.GetFileNameWithoutExtension(ip);
+                    AddCandidateIfSafe(names, iconStem);
+                    AddCandidateIfSafe(names, PathHelper.NormalizeAppStem(iconStem));
+                }
+            }
             return names;
         }
 
@@ -418,9 +724,11 @@ namespace OmniUninstaller
             if (backupRegistry)
             {
                 List<string> regPaths = new List<string>();
+                HashSet<string> regSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (LeftoverItem it in items)
                 {
-                    if (it.Kind == LeftoverType.RegistryKey)
+                    if ((it.Kind == LeftoverType.RegistryKey || it.Kind == LeftoverType.RegistryValue) &&
+                        !string.IsNullOrEmpty(it.Path) && regSeen.Add(it.Path))
                         regPaths.Add(it.Path);
                 }
                 if (regPaths.Count > 0)
@@ -461,6 +769,18 @@ namespace OmniUninstaller
                         string err;
                         bool accessDenied;
                         if (!DeleteRegistryKey(it.Path, out err, out accessDenied))
+                        {
+                            if (accessDenied && !IsRunningAsAdmin())
+                                accessDeniedItems.Add(it);
+                            else
+                                errors.Add(err);
+                        }
+                    }
+                    else if (it.Kind == LeftoverType.RegistryValue)
+                    {
+                        string err;
+                        bool accessDenied;
+                        if (!DeleteRegistryValue(it.Path, it.ValueName, out err, out accessDenied))
                         {
                             if (accessDenied && !IsRunningAsAdmin())
                                 accessDeniedItems.Add(it);
@@ -576,7 +896,7 @@ namespace OmniUninstaller
             }
         }
 
-        private static string BackupRegistryKeys(List<string> keyPaths)
+        internal static string BackupRegistryKeys(List<string> keyPaths)
         {
             try
             {
@@ -588,7 +908,7 @@ namespace OmniUninstaller
 
                 string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
                 string outPath = Path.Combine(backupDir, "reg_backup_" + stamp + ".reg");
-                if (keyPaths.Count > 0)
+                if (keyPaths != null && keyPaths.Count > 0)
                 {
                     for (int i = 0; i < keyPaths.Count; i++)
                     {
@@ -620,7 +940,7 @@ namespace OmniUninstaller
             return "";
         }
 
-        private static bool ParseRegistryPath(string fullPath, out RegistryHive hive, out string subKey)
+        internal static bool ParseRegistryPath(string fullPath, out RegistryHive hive, out string subKey)
         {
             hive = RegistryHive.CurrentUser;
             subKey = "";
@@ -677,7 +997,9 @@ namespace OmniUninstaller
         {
             if (subKey.IndexOf("Uninstall\\", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 subKey.IndexOf("InstallProperties", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                subKey.IndexOf("Installer\\UserData\\", StringComparison.OrdinalIgnoreCase) >= 0)
+                subKey.IndexOf("Installer\\UserData\\", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                subKey.IndexOf("CurrentVersion\\App Paths\\", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                subKey.IndexOf("Classes\\Applications\\", StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 return true;
             }
@@ -694,7 +1016,16 @@ namespace OmniUninstaller
             return false;
         }
 
-        private static bool DeleteRegistryKey(string fullPath, out string error, out bool accessDenied)
+        private static bool IsSafeDeletableRegistryValueParent(string subKey)
+        {
+            return subKey.EndsWith("\\CurrentVersion\\Run", StringComparison.OrdinalIgnoreCase) ||
+                   subKey.EndsWith("\\CurrentVersion\\RunOnce", StringComparison.OrdinalIgnoreCase) ||
+                   subKey.EndsWith("\\Shell\\MuiCache", StringComparison.OrdinalIgnoreCase) ||
+                   subKey.EndsWith("\\Compatibility Assistant\\Store", StringComparison.OrdinalIgnoreCase) ||
+                   IsSafeDeletableRegistrySubKey(subKey);
+        }
+
+        internal static bool DeleteRegistryKey(string fullPath, out string error, out bool accessDenied)
         {
             error = "";
             accessDenied = false;
@@ -754,6 +1085,72 @@ namespace OmniUninstaller
                 error = "删除注册表失败 [" + fullPath + "]: " + lastEx.Message;
             else
                 error = "未找到可删除的注册表项: " + fullPath;
+            return false;
+        }
+
+        internal static bool DeleteRegistryValue(string fullKeyPath, string valueName, out string error, out bool accessDenied)
+        {
+            error = "";
+            accessDenied = false;
+            if (string.IsNullOrEmpty(valueName))
+                return DeleteRegistryKey(fullKeyPath, out error, out accessDenied);
+
+            RegistryHive hive;
+            string subKey;
+            if (!ParseRegistryPath(fullKeyPath, out hive, out subKey))
+            {
+                error = "无效注册表路径: " + fullKeyPath;
+                return false;
+            }
+
+            if (!IsSafeDeletableRegistryValueParent(subKey))
+            {
+                error = "安全策略阻止修改非受控注册表键值: " + fullKeyPath;
+                return false;
+            }
+
+            RegistryView[] views = subKey.IndexOf("WOW6432Node", StringComparison.OrdinalIgnoreCase) >= 0
+                ? new RegistryView[] { RegistryView.Registry64 }
+                : new RegistryView[] { RegistryView.Registry64, RegistryView.Registry32 };
+
+            bool deletedAny = false;
+            Exception lastEx = null;
+            foreach (RegistryView view in views)
+            {
+                try
+                {
+                    using (RegistryKey baseKey = RegistryKey.OpenBaseKey(hive, view))
+                    using (RegistryKey key = baseKey.OpenSubKey(subKey, true))
+                    {
+                        if (key != null && key.GetValue(valueName) != null)
+                        {
+                            key.DeleteValue(valueName, false);
+                            deletedAny = true;
+                        }
+                    }
+                }
+                catch (UnauthorizedAccessException uex)
+                {
+                    accessDenied = true;
+                    lastEx = uex;
+                }
+                catch (System.Security.SecurityException sex)
+                {
+                    accessDenied = true;
+                    lastEx = sex;
+                }
+                catch (Exception ex)
+                {
+                    lastEx = ex;
+                }
+            }
+
+            if (deletedAny)
+                return true;
+            if (lastEx != null)
+                error = string.Format("删除注册表键值失败 [{0}\\{1}]: {2}", fullKeyPath, valueName, lastEx.Message);
+            else
+                error = string.Format("未找到可删除的注册表键值: {0}\\{1}", fullKeyPath, valueName);
             return false;
         }
 

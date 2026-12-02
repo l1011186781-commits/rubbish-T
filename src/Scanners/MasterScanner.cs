@@ -60,7 +60,7 @@ namespace OmniUninstaller
                 return;
 
             ConcurrentDictionary<string, Bitmap> iconMap = new ConcurrentDictionary<string, Bitmap>(StringComparer.OrdinalIgnoreCase);
-            int maxPar = Math.Max(2, Environment.ProcessorCount);
+            int maxPar = Math.Max(2, Math.Min(4, Environment.ProcessorCount / 2));
 
             // Step 1: Extract icons concurrently across all cores (typically ~40-120ms total)
             List<string> iconSources = new List<string>();
@@ -112,6 +112,9 @@ namespace OmniUninstaller
             }
 
             int completed = 0;
+            Stopwatch notifySw = Stopwatch.StartNew();
+            long lastNotifyMs = 0;
+            object notifyLock = new object();
             try
             {
                 Parallel.ForEach(sizeTargets, pOpts, delegate(SoftwareItem item)
@@ -139,7 +142,20 @@ namespace OmniUninstaller
 
                     int c = Interlocked.Increment(ref completed);
                     if (onBatchUpdated != null && (c % 24 == 0))
-                        onBatchUpdated(null);
+                    {
+                        bool shouldFire = false;
+                        lock (notifyLock)
+                        {
+                            long nowMs = notifySw.ElapsedMilliseconds;
+                            if (nowMs - lastNotifyMs >= 150)
+                            {
+                                lastNotifyMs = nowMs;
+                                shouldFire = true;
+                            }
+                        }
+                        if (shouldFire)
+                            onBatchUpdated(null);
+                    }
                 });
             }
             catch (OperationCanceledException)

@@ -121,11 +121,12 @@ namespace OmniUninstaller
                 JunkScanSummary jsum;
                 JunkScanner.ScanAll(cfg, apps, null, out jsum);
                 string line = string.Format(
-                    "JunkTotal={0}, TotalBytes={1}, WinCache={2} ({3}), AppCache={4} ({5}), UselessFolders={6} ({7}), LargeStorage={8} ({9}), ElapsedMs={10}",
+                    "JunkTotal={0}, TotalBytes={1}, WinCache={2} ({3}), AppCache={4} ({5}), UselessFolders={6} ({7}), RegJunk={8}, LargeStorage={9} ({10}), ElapsedMs={11}",
                     jsum.TotalCount, JunkItem.FormatBytes(jsum.TotalBytes),
                     jsum.WindowsCacheCount, JunkItem.FormatBytes(jsum.WindowsCacheBytes),
                     jsum.AppCacheCount, JunkItem.FormatBytes(jsum.AppCacheBytes),
                     jsum.UselessFolderCount, JunkItem.FormatBytes(jsum.UselessFolderBytes),
+                    jsum.RegistryJunkCount,
                     jsum.LargeStorageCount, JunkItem.FormatBytes(jsum.LargeStorageBytes),
                     jsum.ElapsedMs);
                 Console.WriteLine(line);

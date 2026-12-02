@@ -1020,28 +1020,61 @@ namespace OmniUninstaller
             RefreshDiskUsage();
         }
 
+        private bool _refreshingDisk;
+
         public void RefreshDiskUsage()
         {
-            try
+            if (_refreshingDisk)
+                return;
+            _refreshingDisk = true;
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
             {
-                string sysRoot = System.IO.Path.GetPathRoot(Environment.SystemDirectory);
-                if (string.IsNullOrEmpty(sysRoot))
-                    sysRoot = "C:\\";
-                System.IO.DriveInfo di = new System.IO.DriveInfo(sysRoot);
-                if (di.IsReady && di.TotalSize > 0)
+                string lbl = "本地磁盘 (C:)";
+                double totalGb = 0;
+                double usedGb = 0;
+                float ratio = 0f;
+                try
                 {
-                    long used = Math.Max(0L, di.TotalSize - di.AvailableFreeSpace);
-                    _diskTotalGB = di.TotalSize / (1024.0 * 1024.0 * 1024.0);
-                    _diskUsedGB = used / (1024.0 * 1024.0 * 1024.0);
-                    _diskUsedRatio = Math.Max(0f, Math.Min(1f, (float)(used / (double)di.TotalSize)));
-                    string letter = sysRoot.TrimEnd('\\');
-                    _diskLabel = string.Format("本地磁盘 ({0})", letter);
+                    string sysRoot = System.IO.Path.GetPathRoot(Environment.SystemDirectory);
+                    if (string.IsNullOrEmpty(sysRoot))
+                        sysRoot = "C:\\";
+                    System.IO.DriveInfo di = new System.IO.DriveInfo(sysRoot);
+                    if (di.IsReady && di.TotalSize > 0)
+                    {
+                        long used = Math.Max(0L, di.TotalSize - di.AvailableFreeSpace);
+                        totalGb = di.TotalSize / (1024.0 * 1024.0 * 1024.0);
+                        usedGb = used / (1024.0 * 1024.0 * 1024.0);
+                        ratio = Math.Max(0f, Math.Min(1f, (float)(used / (double)di.TotalSize)));
+                        string letter = sysRoot.TrimEnd('\\');
+                        lbl = string.Format("本地磁盘 ({0})", letter);
+                    }
                 }
-            }
-            catch
-            {
-            }
-            Invalidate();
+                catch
+                {
+                }
+
+                try
+                {
+                    if (!IsDisposed && IsHandleCreated)
+                    {
+                        BeginInvoke((MethodInvoker)delegate
+                        {
+                            _refreshingDisk = false;
+                            if (IsDisposed) return;
+                            _diskLabel = lbl;
+                            _diskTotalGB = totalGb;
+                            _diskUsedGB = usedGb;
+                            _diskUsedRatio = ratio;
+                            Invalidate();
+                        });
+                        return;
+                    }
+                }
+                catch
+                {
+                }
+                _refreshingDisk = false;
+            });
         }
 
         public void SetEntries(List<SidebarEntry> entries)
@@ -1138,6 +1171,30 @@ namespace OmniUninstaller
             {
                 if (AdminClicked != null)
                     AdminClicked(this, EventArgs.Empty);
+                return;
+            }
+            if (e.Clicks == 1)
+            {
+                Form host = FindForm();
+                if (host != null && host.IsHandleCreated)
+                    NativeMethods.BeginWindowDrag(host.Handle);
+            }
+        }
+
+        protected override void OnDoubleClick(EventArgs e)
+        {
+            base.OnDoubleClick(e);
+            Point pt = PointToClient(Control.MousePosition);
+            float scale = DesignTokens.GetDpiScale(this);
+            if (pt.Y <= 70f * scale)
+            {
+                Form host = FindForm();
+                if (host != null)
+                {
+                    host.WindowState = host.WindowState == FormWindowState.Maximized
+                        ? FormWindowState.Normal
+                        : FormWindowState.Maximized;
+                }
             }
         }
 
